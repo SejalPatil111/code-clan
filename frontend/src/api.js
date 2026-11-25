@@ -75,10 +75,10 @@ export function login(email, password) {
   return request("/auth/login", { method: "POST", body: { email, password }, errorMessage: "Login failed" });
 }
 
-export function register({ name, email, password, role }) {
+export function register({ name, email, password, role, invite_code }) {
   return request("/auth/register", {
     method: "POST",
-    body: { name, email, password, role },
+    body: { name, email, password, role, invite_code },
     errorMessage: "Registration failed",
   });
 }

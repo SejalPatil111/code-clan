@@ -3291,7 +3291,7 @@ export default function App({ currentUser, onLogout }) {
                                   )}
                                 </div>
                               </td>
-                              <td style={{ color: "var(--text-muted)" }}>{entry.email}</td>
+                              <td style={{ color: "var(--text-muted)" }}>{entry.email || "—"}</td>
                               <td>{entry.tests_completed} tests</td>
                               <td>
                                 <span

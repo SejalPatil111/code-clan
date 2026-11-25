@@ -1,6 +1,6 @@
 import base64
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import io
 import json
 import os
@@ -19,13 +19,18 @@ from sqlalchemy.orm import Session
 
 from app.auth import (
     SECRET_KEY,
+    INVITE_TTL_HOURS,
     create_access_token,
+    generate_invite_code,
     get_current_user,
+    hash_invite_code,
     hash_password,
     require_roles,
     require_teacher,
+    verify_invite_code,
     verify_password,
 )
+from app.secrets_config import assert_distinct_in_production
 from app.database import Base, engine, get_db, wait_for_db
 from app.grading.comparison import (
     STATUS_ACCEPTED,
@@ -45,6 +50,7 @@ from app.grading.evaluators import (
     parse_evaluation_config,
 )
 from app.grading.worker import (
+    INTERNAL_TOKEN,
     evaluate_submission_by_id,
     execute_sample_cases,
     get_submission_max_score,
@@ -104,8 +110,12 @@ from app.schemas import (
     TestCasePublic,
     TestCaseResponse,
     UserCreate,
+    UserProvisionResponse,
     UserResponse,
 )
+
+# Production: the user-token signing key must never double as the Backend->Grader RPC token.
+assert_distinct_in_production(SECRET_KEY, INTERNAL_TOKEN)
 
 # Retry briefly if MySQL is still starting (e.g. right after `docker compose up`).
 wait_for_db()
@@ -123,6 +133,12 @@ def _run_lightweight_migrations():
         if "password_hash" not in user_cols:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE users ADD COLUMN password_hash VARCHAR(255) NULL"))
+        if "invite_token_hash" not in user_cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE users ADD COLUMN invite_token_hash VARCHAR(128) NULL"))
+        if "invite_expires_at" not in user_cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE users ADD COLUMN invite_expires_at DATETIME NULL"))
 
     if "problems" in table_names:
         prob_cols = {c["name"] for c in inspector.get_columns("problems")}
@@ -278,7 +294,12 @@ def health(db: Session = Depends(get_db)):
 
 
 @app.get("/execution/security-status", tags=["General"])
-def execution_security_status():
+def execution_security_status(_teacher: User = Depends(require_teacher)):
+    """Teacher/admin only: verified sandbox isolation status from the isolated grader worker."""
+    return _execution_security_status_payload()
+
+
+def _execution_security_status_payload() -> dict:
     """
     Return verified sandbox isolation & runtime security status from the isolated
     grader worker. Never claims gVisor (`runsc`) is active unless verified.
@@ -287,12 +308,14 @@ def execution_security_status():
         try:
             req = urllib.request.Request(
                 f"{GRADER_URL.rstrip('/')}/internal/runtime-status",
-                headers={"X-Internal-Token": SECRET_KEY},
+                headers={"X-Internal-Token": INTERNAL_TOKEN},
                 method="GET",
             )
             with urllib.request.urlopen(req, timeout=8) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except Exception as exc:
+            # Log the detail server-side; do not leak internal hostnames/errors to API clients.
+            print(f"[security-status] grader unreachable: {type(exc).__name__}")
             return {
                 "execution_env": os.getenv("EXECUTION_ENV", "development"),
                 "requested_runtime": "runsc",
@@ -305,8 +328,8 @@ def execution_security_status():
                 "production_secure": False,
                 "blocked": True,
                 "security_mode": "GRADER_WORKER_UNREACHABLE",
-                "message": f"Isolated grader worker is unreachable: {exc}",
-                "warnings": [str(exc)],
+                "message": "Isolated grader worker is unreachable.",
+                "warnings": ["Isolated grader worker is unreachable."],
                 "active_sandbox_containers": [],
             }
     return {
@@ -328,8 +351,8 @@ def execution_security_status():
 
 
 @app.get("/environments", tags=["General"])
-def get_execution_environments():
-    """Return preconfigured execution environments and supported evaluation strategies."""
+def get_execution_environments(_user: User = Depends(get_current_user)):
+    """Authenticated users: preconfigured execution environments and evaluation strategies."""
     return {
         "environments": list_environments(),
         "evaluation_types": list(SUPPORTED_EVALUATION_TYPES),
@@ -338,14 +361,17 @@ def get_execution_environments():
 
 
 @app.get("/execution/metrics", tags=["General"])
-def get_execution_metrics(db: Session = Depends(get_db)):
-    """Return queue depth, submission status counts, and grader worker telemetry."""
+def get_execution_metrics(
+    db: Session = Depends(get_db),
+    _teacher: User = Depends(require_teacher),
+):
+    """Teacher/admin only: queue depth, submission status counts, and grader worker telemetry."""
     pending_count = db.query(Submission).filter(Submission.status == STATUS_PENDING).count()
     running_count = db.query(Submission).filter(Submission.status == STATUS_RUNNING).count()
     total_submissions = db.query(Submission).count()
     accepted_submissions = db.query(Submission).filter(Submission.status == STATUS_ACCEPTED).count()
 
-    sec_status = execution_security_status()
+    sec_status = _execution_security_status_payload()
     return {
         "queue": {
             "pending": pending_count,
@@ -376,6 +402,22 @@ def _normalize_email(email: str) -> str:
 
 @app.post("/auth/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED, tags=["Auth"])
 def register(payload: RegisterRequest, db: Session = Depends(get_db)):
+    """
+    Public self-registration. ALWAYS creates a Student.
+
+    * A user-supplied privileged role (teacher/admin/anything but student) is rejected.
+    * An existing account that already has a password can never be modified here.
+    * A pre-provisioned account without a password (e.g. a teacher created by an admin) can
+      only be activated with the one-time invite code issued by an authorized teacher/admin.
+      Its role is never taken from the request.
+    """
+    if payload.role is not None and payload.role.strip().lower() != "student":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Public registration creates student accounts only. "
+            "Teacher accounts are provisioned by an administrator or teacher.",
+        )
+
     email = _normalize_email(payload.email)
     existing = db.query(User).filter(func.lower(User.email) == email).first()
 
@@ -385,8 +427,18 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)):
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="An account with this email already exists. Please log in.",
             )
+        # Pre-provisioned account with no password: require a valid, unexpired invite code.
+        expired = bool(existing.invite_expires_at and existing.invite_expires_at < datetime.utcnow())
+        if not verify_invite_code(payload.invite_code, existing.invite_token_hash) or expired:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This email is reserved. Activating it requires a valid invitation code "
+                "from your instructor or administrator.",
+            )
         existing.password_hash = hash_password(payload.password)
-        existing.name = payload.name.strip() or existing.name
+        existing.invite_token_hash = None  # one-time use
+        existing.invite_expires_at = None
+        # role is intentionally left untouched; name is kept as provisioned.
         db.commit()
         db.refresh(existing)
         user = existing
@@ -394,7 +446,7 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)):
         user = User(
             name=payload.name.strip(),
             email=email,
-            role=payload.role,
+            role="student",
             password_hash=hash_password(payload.password),
         )
         db.add(user)
@@ -412,7 +464,7 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)):
     if user and not user.password_hash:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="This account has no password yet. Use Sign Up with the same email to set one.",
+            detail="This account has not been activated yet. Use Sign Up with your invitation code.",
         )
     if not user or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password.")
@@ -429,13 +481,46 @@ def read_current_user(current_user: User = Depends(get_current_user)):
 # USER ENDPOINTS
 # =========================================================
 
-@app.post("/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED, tags=["Users"])
+def _is_staff(user: User) -> bool:
+    return user.role in ("teacher", "admin")
+
+
+def _issue_invite(target: User) -> str:
+    """Create a fresh one-time invite code for `target`; returns the plaintext code (shown once)."""
+    code = generate_invite_code()
+    target.invite_token_hash = hash_invite_code(code)
+    target.invite_expires_at = datetime.utcnow() + timedelta(hours=INVITE_TTL_HOURS)
+    return code
+
+
+def _provision_response(user: User, code: Optional[str]) -> UserProvisionResponse:
+    return UserProvisionResponse(
+        id=user.id,
+        name=user.name,
+        email=user.email,
+        role=user.role,
+        created_at=user.created_at,
+        invite_code=code,
+        invite_expires_at=user.invite_expires_at if code else None,
+    )
+
+
+@app.post("/users", response_model=UserProvisionResponse, status_code=status.HTTP_201_CREATED, tags=["Users"])
 def create_user(
     user: UserCreate,
     db: Session = Depends(get_db),
-    _teacher: User = Depends(require_teacher),
+    current_user: User = Depends(require_teacher),
 ):
-    existing_user = db.query(User).filter(User.email == user.email).first()
+    """
+    Teacher/admin account provisioning. The account is created WITHOUT a password and can only
+    be activated with the returned one-time invite code (shown once). Only admins may create
+    admin accounts.
+    """
+    if user.role == "admin" and current_user.role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only an admin can create admin accounts.")
+
+    email = _normalize_email(user.email)
+    existing_user = db.query(User).filter(func.lower(User.email) == email).first()
     if existing_user:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -443,14 +528,42 @@ def create_user(
         )
 
     new_user = User(
-        name=user.name,
-        email=user.email,
+        name=user.name.strip(),
+        email=email,
         role=user.role,
     )
+    code = _issue_invite(new_user)
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
-    return new_user
+    return _provision_response(new_user, code)
+
+
+@app.post("/users/{user_id}/invite", response_model=UserProvisionResponse, tags=["Users"])
+def reissue_user_invite(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_teacher),
+):
+    """
+    Issue a new one-time activation code for an existing account that has no password yet
+    (safe migration path for pre-seeded accounts). Accounts that already have a password are
+    never touched. Only admins can invite admin/teacher accounts' elevated roles.
+    """
+    target = db.query(User).filter(User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+    if target.role == "admin" and current_user.role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only an admin can invite admin accounts.")
+    if target.password_hash:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This account is already activated.",
+        )
+    code = _issue_invite(target)
+    db.commit()
+    db.refresh(target)
+    return _provision_response(target, code)
 
 
 @app.get("/users", response_model=List[UserResponse], tags=["Users"])
@@ -459,23 +572,41 @@ def list_users(
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_teacher),
 ):
+    """
+    Teacher/admin only. Teachers see the student roster (what their duties require);
+    only admins can enumerate teacher/admin accounts.
+    """
+    if current_user.role != "admin":
+        if role in ("teacher", "admin"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only an admin can list teacher or admin accounts.",
+            )
+        role = "student"
     query = db.query(User)
     if role:
         query = query.filter(User.role == role)
-    return query.offset(skip).limit(limit).all()
+    return query.order_by(User.id.asc()).offset(skip).limit(limit).all()
 
 
 @app.get("/users/{user_id}", response_model=UserResponse, tags=["Users"])
 def get_user(
     user_id: int,
     db: Session = Depends(get_db),
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
+    """Self, or a student record for teachers/admins. Admins can view anyone."""
     user = db.query(User).filter(User.id == user_id).first()
+    if user is not None and user.id == current_user.id:
+        return user
+    if not _is_staff(current_user):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only view your own profile.")
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+    if current_user.role != "admin" and user.role != "student":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not permitted to view this account.")
     return user
 
 
@@ -748,6 +879,8 @@ def list_problem_datasets(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Problem not found.")
 
     is_teacher = current_user.role in ("teacher", "admin")
+    if not is_teacher and problem_id in _hidden_problem_ids_for_student(db, current_user):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Problem not found.")
     rows = (
         db.query(ProblemDataset)
         .filter(ProblemDataset.problem_id == problem_id)
@@ -777,6 +910,47 @@ def delete_problem_dataset(
     return None
 
 
+def _as_naive_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is not None and dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+def _coding_test_has_started(t: CodingTest) -> bool:
+    start = _as_naive_utc(t.start_time)
+    return start is None or start <= datetime.utcnow()
+
+
+def _hidden_problem_ids_for_student(db: Session, student: User) -> set:
+    """
+    Problem IDs a student may NOT see yet: problems that belong to a coding test that has not
+    started, and that are not exposed through any started test or the student's own assignments.
+    """
+    rows = (
+        db.query(CodingTestProblem.problem_id, CodingTest.start_time)
+        .join(CodingTest, CodingTest.id == CodingTestProblem.coding_test_id)
+        .all()
+    )
+    now = datetime.utcnow()
+    in_tests, started = set(), set()
+    for pid, start in rows:
+        in_tests.add(pid)
+        start = _as_naive_utc(start)
+        if start is None or start <= now:
+            started.add(pid)
+    hidden = in_tests - started
+    if hidden:
+        assigned = {
+            pid
+            for (pid,) in db.query(AssignmentProblem.problem_id)
+            .join(AssignmentStudent, AssignmentStudent.assignment_id == AssignmentProblem.assignment_id)
+            .filter(AssignmentStudent.student_id == student.id)
+            .all()
+        }
+        hidden -= assigned
+    return hidden
+
+
 @app.get("/problems", response_model=List[ProblemResponse], tags=["Problems"])
 def list_problems(
     difficulty: Optional[str] = Query(None, pattern="^(Easy|Medium|Hard)$"),
@@ -785,6 +959,7 @@ def list_problems(
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     query = db.query(Problem)
     if difficulty:
@@ -793,15 +968,25 @@ def list_problems(
         query = query.filter(Problem.topic.ilike(f"%{topic}%"))
     if search:
         query = query.filter(Problem.title.ilike(f"%{search}%"))
+    if not _is_staff(current_user):
+        hidden_ids = _hidden_problem_ids_for_student(db, current_user)
+        if hidden_ids:
+            query = query.filter(~Problem.id.in_(hidden_ids))
 
-    problems = query.offset(skip).limit(limit).all()
+    problems = query.order_by(Problem.id.asc()).offset(skip).limit(limit).all()
     return [_build_public_problem_response(p) for p in problems]
 
 
 @app.get("/problems/{problem_id}", response_model=ProblemResponse, tags=["Problems"])
-def get_problem(problem_id: int, db: Session = Depends(get_db)):
+def get_problem(
+    problem_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     problem = db.query(Problem).filter(Problem.id == problem_id).first()
-    if not problem:
+    if not problem or (
+        not _is_staff(current_user) and problem_id in _hidden_problem_ids_for_student(db, current_user)
+    ):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Problem not found.")
     return _build_public_problem_response(problem)
 
@@ -1043,7 +1228,9 @@ def run_problem_samples(
     primary_code, files_dict = _validate_and_normalize_files(payload.code, payload.files)
 
     problem = db.query(Problem).filter(Problem.id == payload.problem_id).first()
-    if not problem:
+    if not problem or (
+        not _is_staff(current_user) and problem.id in _hidden_problem_ids_for_student(db, current_user)
+    ):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Problem not found.")
 
     public_tcs = (
@@ -1103,7 +1290,7 @@ def run_problem_samples(
                 data=req_body,
                 headers={
                     "Content-Type": "application/json",
-                    "X-Internal-Token": SECRET_KEY,
+                    "X-Internal-Token": INTERNAL_TOKEN,
                 },
                 method="POST",
             )
@@ -1164,7 +1351,9 @@ def create_submission(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
 
     problem = db.query(Problem).filter(Problem.id == sub.problem_id).first()
-    if not problem:
+    if not problem or (
+        not _is_staff(current_user) and problem.id in _hidden_problem_ids_for_student(db, current_user)
+    ):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Problem not found.")
 
     context_count = sum(
@@ -1718,6 +1907,7 @@ def _build_assignment_response(
     a: Assignment,
     db: Optional[Session] = None,
     student_id: Optional[int] = None,
+    include_students: bool = True,
 ) -> AssignmentResponse:
     prob_list = [
         AssignedProblemInfo(
@@ -1731,7 +1921,7 @@ def _build_assignment_response(
         if ap.problem
     ]
     stud_list = []
-    for ast in a.students:
+    for ast in (a.students if include_students else []):
         if not ast.student:
             continue
         computed_st = ast.status
@@ -1833,7 +2023,14 @@ def list_assignments(
     created_by: Optional[int] = Query(None),
     search: Optional[str] = Query(None),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
+    is_staff = _is_staff(current_user)
+    if not is_staff:
+        # Students only ever see their own assignments; any supplied student_id is ignored.
+        student_id = current_user.id
+        created_by = None
+
     query = db.query(Assignment)
     if created_by:
         query = query.filter(Assignment.created_by == created_by)
@@ -1841,7 +2038,10 @@ def list_assignments(
         query = query.join(AssignmentStudent).filter(AssignmentStudent.student_id == student_id)
 
     assignments = query.order_by(desc(Assignment.created_at)).all()
-    responses = [_build_assignment_response(a, db=db, student_id=student_id) for a in assignments]
+    responses = [
+        _build_assignment_response(a, db=db, student_id=student_id, include_students=is_staff)
+        for a in assignments
+    ]
 
     if search and search.strip():
         q = search.strip().lower().lstrip("#")
@@ -1871,11 +2071,17 @@ def get_assignment(
     assignment_id: int,
     student_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     a = db.query(Assignment).filter(Assignment.id == assignment_id).first()
     if not a:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignment not found.")
-    return _build_assignment_response(a, db=db, student_id=student_id)
+    if _is_staff(current_user):
+        return _build_assignment_response(a, db=db, student_id=student_id)
+    # Student: must be assigned; progress is always their own (student_id param ignored).
+    if not any(st.student_id == current_user.id for st in a.students):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignment not found.")
+    return _build_assignment_response(a, db=db, student_id=current_user.id, include_students=False)
 
 
 # =========================================================
@@ -2369,7 +2575,13 @@ def evaluate_student_practical(
 # CODING TEST ENDPOINTS
 # =========================================================
 
-def _build_coding_test_response(t: CodingTest, student_id: Optional[int] = None) -> CodingTestResponse:
+def _build_coding_test_response(
+    t: CodingTest,
+    student_id: Optional[int] = None,
+    hide_problems_before_start: bool = False,
+) -> CodingTestResponse:
+    # Students must not see question titles/topics before the test's start time.
+    reveal_problems = not (hide_problems_before_start and not _coding_test_has_started(t))
     prob_list = [
         AssignedProblemInfo(
             problem_id=ctp.problem.id,
@@ -2379,7 +2591,7 @@ def _build_coding_test_response(t: CodingTest, student_id: Optional[int] = None)
             marks=ctp.marks,
         )
         for ctp in t.problems
-        if ctp.problem
+        if ctp.problem and reveal_problems
     ]
     enrolled = len(t.students)
     completed = sum(1 for s in t.students if s.status in ("submitted", "completed"))
@@ -2494,9 +2706,15 @@ def list_coding_tests(
     student_id: Optional[int] = Query(None, description="Include this student's status as my_status"),
     search: Optional[str] = Query(None),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
+    is_staff = _is_staff(current_user)
+    if not is_staff:
+        student_id = current_user.id  # students only see their own progress
     tests = db.query(CodingTest).order_by(desc(CodingTest.created_at)).all()
-    responses = [_build_coding_test_response(t, student_id) for t in tests]
+    responses = [
+        _build_coding_test_response(t, student_id, hide_problems_before_start=not is_staff) for t in tests
+    ]
 
     if search and search.strip():
         q = search.strip().lower().lstrip("#")
@@ -2524,11 +2742,14 @@ def get_coding_test(
     test_id: int,
     student_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     t = db.query(CodingTest).filter(CodingTest.id == test_id).first()
     if not t:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Coding test not found.")
-    return _build_coding_test_response(t, student_id=student_id)
+    if _is_staff(current_user):
+        return _build_coding_test_response(t, student_id=student_id)
+    return _build_coding_test_response(t, student_id=current_user.id, hide_problems_before_start=True)
 
 
 @app.post("/coding-tests/{test_id}/complete", tags=["Coding Tests"])
@@ -2720,7 +2941,12 @@ def _compute_student_xp_and_stats(stu_id: int, db: Session) -> dict:
 
 
 @app.get("/leaderboard", response_model=List[LeaderboardEntry], tags=["Leaderboard"])
-def get_leaderboard(db: Session = Depends(get_db)):
+def get_leaderboard(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Authenticated users. Student emails are only shown to teachers/admins."""
+    show_email = _is_staff(current_user)
     students = db.query(User).filter(User.role == "student").all()
     results = []
 
@@ -2730,7 +2956,7 @@ def get_leaderboard(db: Session = Depends(get_db)):
             {
                 "user_id": stu.id,
                 "name": stu.name,
-                "email": stu.email,
+                "email": stu.email if show_email else None,
                 "role": stu.role,
                 "tests_completed": stats["tests_completed"],
                 "problems_solved": stats["problems_solved"],

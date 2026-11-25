@@ -30,10 +30,22 @@ class UserResponse(UserBase):
 # =========================================================
 
 class RegisterRequest(BaseModel):
+    """Public self-registration. Always creates a Student; `role` is accepted only so that
+    privileged values can be explicitly rejected (never honoured)."""
+
     name: str = Field(..., min_length=2, max_length=100)
     email: str = Field(..., min_length=3, max_length=150)
     password: str = Field(..., min_length=6, max_length=128)
-    role: str = Field("student", pattern="^(student|teacher)$")
+    role: Optional[str] = Field(None, max_length=20)
+    # Required only to activate an account that was pre-provisioned by a teacher/admin.
+    invite_code: Optional[str] = Field(None, max_length=200)
+
+
+class UserProvisionResponse(UserResponse):
+    """Returned once when a teacher/admin provisions or re-invites an account."""
+
+    invite_code: Optional[str] = None
+    invite_expires_at: Optional[datetime] = None
 
 
 class LoginRequest(BaseModel):
@@ -532,7 +544,7 @@ class LeaderboardEntry(BaseModel):
     rank: int
     user_id: int
     name: str
-    email: str
+    email: Optional[str] = None  # only populated for teachers/admins
     role: str
     tests_completed: int
     problems_solved: int = 0

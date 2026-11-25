@@ -26,6 +26,9 @@ class User(Base):
     email = Column(String(150), unique=True, nullable=False, index=True)
     role = Column(String(20), nullable=False, default="student")
     password_hash = Column(String(255), nullable=True)
+    # One-time activation code (SHA-256 digest) for accounts provisioned without a password.
+    invite_token_hash = Column(String(128), nullable=True)
+    invite_expires_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, server_default=func.now())
 
     # Relationships

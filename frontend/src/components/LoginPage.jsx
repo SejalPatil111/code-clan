@@ -1,11 +1,11 @@
 import { useState } from "react";
-import { GraduationCap, BookOpen, LogIn, UserPlus, Users } from "lucide-react";
+import { GraduationCap, BookOpen, LogIn, UserPlus } from "lucide-react";
 import { login, register } from "../api";
 import "./dashboard.css";
 
 export default function LoginPage({ onAuthenticated }) {
   const [mode, setMode] = useState("login"); // 'login' | 'register'
-  const [form, setForm] = useState({ name: "", email: "", password: "", role: "student" });
+  const [form, setForm] = useState({ name: "", email: "", password: "", role: "student", invite_code: "" });
   const [error, setError] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
 
@@ -23,7 +23,8 @@ export default function LoginPage({ onAuthenticated }) {
               name: form.name.trim(),
               email: form.email.trim(),
               password: form.password,
-              role: form.role,
+              role: "student", // public sign-up always creates a student account
+              invite_code: form.invite_code.trim() || undefined,
             });
       onAuthenticated(res.access_token, res.user);
     } catch (err) {
@@ -95,7 +96,7 @@ export default function LoginPage({ onAuthenticated }) {
           <p style={{ color: "var(--text-muted)", fontSize: 14 }}>
             {mode === "login"
               ? "Log in to open your dashboard."
-              : "Choose your role. It decides which dashboard you see."}
+              : "Create a student account. Teacher accounts are issued by your administrator."}
           </p>
 
           <div className="auth-tabs">
@@ -117,23 +118,14 @@ export default function LoginPage({ onAuthenticated }) {
             {mode === "register" && (
               <>
                 <div className="form-group">
-                  <label className="form-label">I am a</label>
-                  <div className="role-picker">
-                    <button
-                      type="button"
-                      className={form.role === "student" ? "active" : ""}
-                      onClick={() => setForm({ ...form, role: "student" })}
-                    >
-                      <Users size={20} /> Student
-                    </button>
-                    <button
-                      type="button"
-                      className={form.role === "teacher" ? "active" : ""}
-                      onClick={() => setForm({ ...form, role: "teacher" })}
-                    >
-                      <GraduationCap size={20} /> Teacher
-                    </button>
-                  </div>
+                  <label className="form-label">Invitation code (only if your instructor gave you one)</label>
+                  <input
+                    className="form-input"
+                    autoComplete="off"
+                    placeholder="Leave empty for a normal student account"
+                    value={form.invite_code}
+                    onChange={update("invite_code")}
+                  />
                 </div>
 
                 <div className="form-group">
