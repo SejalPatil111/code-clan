@@ -68,6 +68,7 @@ from app.grading.evaluators import (
     parse_evaluation_config,
 )
 from app.grading.sandbox import SandboxExecutor, list_active_sandbox_containers
+from app.secrets_config import load_grader_internal_token, tokens_match
 from app.models import (
     AcademicPractical,
     AcademicPracticalStudent,
@@ -93,7 +94,8 @@ STALE_RUNNING_SECONDS = int(os.getenv("GRADER_STALE_RUNNING_SECONDS", "120"))
 MAX_GRADING_ATTEMPTS = int(os.getenv("GRADER_MAX_ATTEMPTS", "3"))
 DEFAULT_PROBLEM_MAX_SCORE = float(os.getenv("DEFAULT_PROBLEM_MAX_SCORE", "10.0"))
 INTERNAL_PORT = int(os.getenv("GRADER_INTERNAL_PORT", "8090"))
-INTERNAL_TOKEN = os.getenv("SECRET_KEY", "code-clan-dev-secret-change-me")
+# Dedicated Backend->Grader RPC secret. Deliberately NOT the user-token SECRET_KEY.
+INTERNAL_TOKEN = load_grader_internal_token()
 
 _last_heartbeat: float = time.time()
 _stop_event = threading.Event()
@@ -1281,7 +1283,7 @@ class _InternalGraderHandler(BaseHTTPRequestHandler):
             )
         elif self.path == "/internal/runtime-status":
             token = self.headers.get("X-Internal-Token", "")
-            if token != INTERNAL_TOKEN:
+            if not tokens_match(token, INTERNAL_TOKEN):
                 self._send_json(403, {"detail": "Forbidden"})
                 return
             payload = rt_status.to_dict()
@@ -1297,7 +1299,7 @@ class _InternalGraderHandler(BaseHTTPRequestHandler):
             return
 
         token = self.headers.get("X-Internal-Token", "")
-        if token != INTERNAL_TOKEN:
+        if not tokens_match(token, INTERNAL_TOKEN):
             self._send_json(403, {"detail": "Forbidden"})
             return
 

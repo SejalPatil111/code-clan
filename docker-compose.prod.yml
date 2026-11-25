@@ -88,7 +88,7 @@ services:
     restart: always
     environment:
       DATABASE_URL: mysql+pymysql://${MYSQL_USER:-codeclan_user}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE:-codeclan}?charset=utf8mb4
-      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
+      GRADER_INTERNAL_TOKEN: ${GRADER_INTERNAL_TOKEN:?Set GRADER_INTERNAL_TOKEN in .env (>=32 random chars, different from SECRET_KEY)}
       SQL_ECHO: "false"
       DB_CONNECT_RETRIES: ${DB_CONNECT_RETRIES:-15}
       DB_CONNECT_DELAY_SECONDS: ${DB_CONNECT_DELAY_SECONDS:-3}
@@ -139,6 +139,7 @@ services:
     environment:
       DATABASE_URL: mysql+pymysql://${MYSQL_USER:-codeclan_user}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE:-codeclan}?charset=utf8mb4
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
+      GRADER_INTERNAL_TOKEN: ${GRADER_INTERNAL_TOKEN:?Set GRADER_INTERNAL_TOKEN in .env (>=32 random chars, different from SECRET_KEY)}
       TOKEN_TTL_SECONDS: ${TOKEN_TTL_SECONDS:-86400}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
       SQL_ECHO: "false"

@@ -89,7 +89,9 @@ services:
     restart: unless-stopped
     environment:
       DATABASE_URL: mysql+pymysql://${MYSQL_USER:-codeclan_user}:${MYSQL_PASSWORD}@${DB_HOST:-mysql}:${DB_PORT:-3306}/${MYSQL_DATABASE:-codeclan}?charset=utf8mb4
-      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env (see .env.example)}
+      # Backend->Grader RPC secret (separate from SECRET_KEY). The fallback below is a
+      # DEV-ONLY convenience and is rejected when EXECUTION_ENV=production.
+      GRADER_INTERNAL_TOKEN: ${GRADER_INTERNAL_TOKEN:-dev-only-grader-token-not-for-production}
       SQL_ECHO: "false"
       DB_CONNECT_RETRIES: ${DB_CONNECT_RETRIES:-10}
       DB_CONNECT_DELAY_SECONDS: ${DB_CONNECT_DELAY_SECONDS:-3}
@@ -136,6 +138,7 @@ services:
       # Note: keep MYSQL_PASSWORD URL-safe (letters/digits/-/_) because it is embedded in this URL.
       DATABASE_URL: mysql+pymysql://${MYSQL_USER:-codeclan_user}:${MYSQL_PASSWORD}@${DB_HOST:-mysql}:${DB_PORT:-3306}/${MYSQL_DATABASE:-codeclan}?charset=utf8mb4
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env (see .env.example)}
+      GRADER_INTERNAL_TOKEN: ${GRADER_INTERNAL_TOKEN:-dev-only-grader-token-not-for-production}
       TOKEN_TTL_SECONDS: ${TOKEN_TTL_SECONDS:-86400}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
       SQL_ECHO: ${SQL_ECHO:-false}

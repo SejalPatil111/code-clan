@@ -25,7 +25,10 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import User
 
-SECRET_KEY = os.getenv("SECRET_KEY", "code-clan-dev-secret-change-me")
+from app.secrets_config import load_secret_key
+
+# No hardcoded fallback: production requires a strong SECRET_KEY (see app/secrets_config.py).
+SECRET_KEY = load_secret_key()
 TOKEN_TTL_SECONDS = int(os.getenv("TOKEN_TTL_SECONDS", str(60 * 60 * 24)))  # 24h
 PBKDF2_ITERATIONS = 200_000
 
@@ -129,3 +132,26 @@ def require_roles(*roles: str):
 
 
 require_teacher = require_roles("teacher", "admin")
+require_admin = require_roles("admin")
+
+
+# =========================================================
+# ACCOUNT INVITATIONS (activation of pre-provisioned accounts)
+# =========================================================
+
+INVITE_TTL_HOURS = int(os.getenv("INVITE_TTL_HOURS", "72"))
+
+
+def generate_invite_code() -> str:
+    return secrets.token_urlsafe(24)
+
+
+def hash_invite_code(code: str) -> str:
+    """High-entropy random code, so a plain SHA-256 digest is sufficient for storage."""
+    return hashlib.sha256(code.encode()).hexdigest()
+
+
+def verify_invite_code(code: Optional[str], stored_hash: Optional[str]) -> bool:
+    if not code or not stored_hash:
+        return False
+    return hmac.compare_digest(hash_invite_code(code.strip()), stored_hash)
