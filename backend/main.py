@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 import zipfile
 
-from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import desc, func, inspect, text
 from sqlalchemy.orm import Session
@@ -21,6 +21,7 @@ from app.auth import (
     SECRET_KEY,
     INVITE_TTL_HOURS,
     create_access_token,
+    dummy_password_hash,
     generate_invite_code,
     get_current_user,
     hash_invite_code,
@@ -31,6 +32,17 @@ from app.auth import (
     verify_password,
 )
 from app.secrets_config import assert_distinct_in_production
+from app.rate_limit import (
+    MAX_UNFINISHED_SUBMISSIONS,
+    client_ip,
+    login_email_lock,
+    login_ip_window,
+    login_pair_lock,
+    register_claim_lock,
+    register_ip_window,
+    submission_window,
+    too_many,
+)
 from app.database import Base, engine, get_db, wait_for_db
 from app.grading.comparison import (
     STATUS_ACCEPTED,
@@ -401,7 +413,7 @@ def _normalize_email(email: str) -> str:
 
 
 @app.post("/auth/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED, tags=["Auth"])
-def register(payload: RegisterRequest, db: Session = Depends(get_db)):
+def register(payload: RegisterRequest, request: Request, db: Session = Depends(get_db)):
     """
     Public self-registration. ALWAYS creates a Student.
 
@@ -419,6 +431,10 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)):
         )
 
     email = _normalize_email(payload.email)
+    claim_key = f"{client_ip(request)}|{email}"
+    wait = register_ip_window.hit(client_ip(request))
+    if wait:
+        raise too_many("Too many registration attempts. Please try again later.", wait)
     existing = db.query(User).filter(func.lower(User.email) == email).first()
 
     if existing:
@@ -428,8 +444,12 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)):
                 detail="An account with this email already exists. Please log in.",
             )
         # Pre-provisioned account with no password: require a valid, unexpired invite code.
+        wait = register_claim_lock.remaining_lock(claim_key)
+        if wait:
+            raise too_many("Too many invalid invitation codes. Try again later.", wait)
         expired = bool(existing.invite_expires_at and existing.invite_expires_at < datetime.utcnow())
         if not verify_invite_code(payload.invite_code, existing.invite_token_hash) or expired:
+            register_claim_lock.fail(claim_key)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="This email is reserved. Activating it requires a valid invitation code "
@@ -457,18 +477,34 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)):
 
 
 @app.post("/auth/login", response_model=AuthResponse, tags=["Auth"])
-def login(payload: LoginRequest, db: Session = Depends(get_db)):
+def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    """
+    Brute-force protected login. Throttled per IP, with temporary lockouts after repeated failures
+    (per IP+email and per email). Unknown email, wrong password and not-yet-activated accounts all
+    return the same 401 and take comparable time, so the endpoint can't be used to find accounts.
+    """
     email = _normalize_email(payload.email)
-    user = db.query(User).filter(func.lower(User.email) == email).first()
+    ip = client_ip(request)
+    pair_key = f"{ip}|{email}"
 
-    if user and not user.password_hash:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="This account has not been activated yet. Use Sign Up with your invitation code.",
-        )
-    if not user or not verify_password(payload.password, user.password_hash):
+    wait = login_ip_window.hit(ip)
+    if wait:
+        raise too_many("Too many login attempts. Please wait and try again.", wait)
+    wait = max(login_pair_lock.remaining_lock(pair_key), login_email_lock.remaining_lock(email))
+    if wait:
+        raise too_many("Too many failed login attempts for this account. Try again later.", wait)
+
+    user = db.query(User).filter(func.lower(User.email) == email).first()
+    # Always run one password-hash verification so response time doesn't reveal account existence.
+    stored = user.password_hash if user and user.password_hash else dummy_password_hash()
+    ok = verify_password(payload.password, stored) and bool(user and user.password_hash)
+    if not ok:
+        login_pair_lock.fail(pair_key)
+        login_email_lock.fail(email)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password.")
 
+    login_pair_lock.success(pair_key)
+    login_email_lock.success(email)
     return AuthResponse(access_token=create_access_token(user), user=user)
 
 
@@ -1320,12 +1356,85 @@ def run_problem_samples(
     return RunSamplesResponse(**data)
 
 
+SUBMISSION_END_GRACE_SECONDS = int(os.getenv("SUBMISSION_END_GRACE_SECONDS", "60"))
+
+
+def _enforce_submission_limits(db: Session, current_user: User) -> None:
+    """Per-user throttle plus a cap on unfinished submissions, so one account can't flood the grader."""
+    if _is_staff(current_user):
+        return
+    wait = submission_window.hit(f"user:{current_user.id}")
+    if wait:
+        raise too_many("Too many submissions. Please wait a moment before submitting again.", wait)
+    unfinished = (
+        db.query(Submission)
+        .filter(Submission.user_id == current_user.id, ~Submission.status.in_(TERMINAL_STATUSES))
+        .count()
+    )
+    if unfinished >= MAX_UNFINISHED_SUBMISSIONS:
+        raise too_many("You have too many submissions still being graded. Wait for them to finish.", 10)
+
+
+def _validate_submission_context(
+    db: Session, sub: SubmissionCreate, target_user_id: int, problem: Problem, actor: User
+) -> None:
+    """
+    A submission's assignment / coding-test / practical context must be real, must contain the
+    submitted problem, and (for students) must actually belong to / be open for that student.
+    """
+    actor_is_staff = _is_staff(actor)
+
+    if sub.submission_type == "assignment":
+        a = db.query(Assignment).filter(Assignment.id == sub.assignment_id).first()
+        if not a:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignment not found.")
+        if not any(st.student_id == target_user_id for st in a.students) and not actor_is_staff:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This assignment is not assigned to you.")
+        if a.problems and problem.id not in {ap.problem_id for ap in a.problems}:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Problem is not part of this assignment.")
+
+    elif sub.submission_type == "coding_test":
+        t = db.query(CodingTest).filter(CodingTest.id == sub.coding_test_id).first()
+        if not t:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Coding test not found.")
+        if problem.id not in {ctp.problem_id for ctp in t.problems}:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Problem is not part of this coding test.")
+        if not actor_is_staff:
+            now = datetime.utcnow()
+            start, end = _as_naive_utc(t.start_time), _as_naive_utc(t.end_time)
+            if (start and now < start) or (end and now > end + timedelta(seconds=SUBMISSION_END_GRACE_SECONDS)):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This coding test is not currently open.")
+
+    elif sub.submission_type == "practical":
+        prac = db.query(AcademicPractical).filter(AcademicPractical.id == sub.practical_id).first()
+        if not prac:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Academic practical not found.")
+        if prac.problem_id and prac.problem_id != problem.id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Problem does not match this practical.")
+        if not actor_is_staff:
+            assigned = (
+                db.query(AcademicPracticalStudent)
+                .filter(
+                    AcademicPracticalStudent.practical_id == prac.id,
+                    AcademicPracticalStudent.student_id == target_user_id,
+                )
+                .first()
+            )
+            if not assigned:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This practical is not assigned to you.")
+
+    elif sub.submission_type == "competition" and not actor_is_staff:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Competition submissions are not available.")
+
+
 @app.post("/submissions", response_model=SubmissionResponse, status_code=status.HTTP_201_CREATED, tags=["Submissions"])
 def create_submission(
     sub: SubmissionCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    _enforce_submission_limits(db, current_user)
+
     # Prevent student impersonation
     if sub.user_id is not None and sub.user_id != current_user.id:
         if current_user.role not in ("teacher", "admin"):
@@ -1397,6 +1506,8 @@ def create_submission(
             )
 
     total_tcs = len(problem.test_cases) if problem.test_cases else 0
+
+    _validate_submission_context(db, sub, target_user_id, problem, current_user)
 
     new_sub = Submission(
         user_id=target_user_id,
@@ -2412,6 +2523,18 @@ def list_academic_practicals(
     return responses
 
 
+def _student_assigned_to_practical(db: Session, practical_id: int, student_id: int) -> bool:
+    return (
+        db.query(AcademicPracticalStudent.id)
+        .filter(
+            AcademicPracticalStudent.practical_id == practical_id,
+            AcademicPracticalStudent.student_id == student_id,
+        )
+        .first()
+        is not None
+    )
+
+
 @app.get("/practicals/{practical_id}", response_model=AcademicPracticalResponse, tags=["Academic Practicals"])
 def get_academic_practical(
     practical_id: int,
@@ -2422,6 +2545,8 @@ def get_academic_practical(
     if not prac:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Academic practical not found.")
     is_teacher = current_user.role in ("teacher", "admin")
+    if not is_teacher and not _student_assigned_to_practical(db, practical_id, current_user.id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Academic practical not found.")
     res = _build_practical_response(
         prac,
         db,
@@ -2451,13 +2576,8 @@ def start_academic_practical(
         .first()
     )
     if not rec:
-        rec = AcademicPracticalStudent(
-            practical_id=practical_id,
-            student_id=current_user.id,
-            status="In Progress",
-        )
-        db.add(rec)
-    elif rec.status == "Not Started":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This practical is not assigned to you.")
+    if rec.status == "Not Started":
         rec.status = "In Progress"
 
     db.commit()
@@ -2491,12 +2611,7 @@ def submit_academic_practical(
     is_late = bool(prac.deadline and now > prac.deadline)
 
     if not rec:
-        rec = AcademicPracticalStudent(
-            practical_id=practical_id,
-            student_id=current_user.id,
-            assigned_at=now,
-        )
-        db.add(rec)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This practical is not assigned to you.")
 
     if payload.submission_notes is not None:
         rec.submission_notes = payload.submission_notes.strip()
@@ -2820,8 +2935,19 @@ def complete_coding_test(
         )
         db.add(record)
 
-    # Award +10 XP exactly once when the test is completed and no submissions are stuck pending
-    if not already_awarded and pending_count == 0:
+    # Award +10 XP exactly once, only when the student actually submitted something for this test
+    # (prevents farming XP by calling /complete on tests that were never attempted) and nothing is pending.
+    has_submission = (
+        db.query(Submission)
+        .filter(
+            Submission.coding_test_id == test_id,
+            Submission.user_id == target_student_id,
+            Submission.submission_type == "coding_test",
+        )
+        .first()
+        is not None
+    )
+    if not already_awarded and pending_count == 0 and has_submission:
         record.xp_awarded = True
         record.xp_awarded_amount = 10
         record.xp_awarded_at = now

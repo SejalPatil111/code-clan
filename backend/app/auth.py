@@ -45,6 +45,17 @@ def hash_password(password: str) -> str:
     return f"pbkdf2_sha256${PBKDF2_ITERATIONS}${salt}${digest.hex()}"
 
 
+_DUMMY_HASH: Optional[str] = None
+
+
+def dummy_password_hash() -> str:
+    """A valid PBKDF2 hash of a random value, used to equalise timing for unknown accounts."""
+    global _DUMMY_HASH
+    if _DUMMY_HASH is None:
+        _DUMMY_HASH = hash_password(secrets.token_urlsafe(16))
+    return _DUMMY_HASH
+
+
 def verify_password(password: str, stored_hash: Optional[str]) -> bool:
     if not stored_hash:
         return False

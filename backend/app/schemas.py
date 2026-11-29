@@ -410,9 +410,9 @@ class AcademicPracticalBulkAssign(BaseModel):
 
 
 class AcademicPracticalStudentSubmit(BaseModel):
-    submission_notes: Optional[str] = None
+    submission_notes: Optional[str] = Field(None, max_length=20000)
     attachment_filename: Optional[str] = Field(None, max_length=200)
-    attachment_content_b64: Optional[str] = None
+    attachment_content_b64: Optional[str] = Field(None, max_length=7_000_000)  # ~5 MB file
     submission_id: Optional[int] = None
 
 

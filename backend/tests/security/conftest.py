@@ -57,6 +57,15 @@ def _mk_user(db, name, email, role, password=PASSWORD):
     return u
 
 
+@pytest.fixture(autouse=True)
+def _reset_rate_limits():
+    from app import rate_limit
+
+    rate_limit.reset_all()
+    yield
+    rate_limit.reset_all()
+
+
 @pytest.fixture(scope="session")
 def client():
     with TestClient(main.app) as c:
