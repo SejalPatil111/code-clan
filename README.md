@@ -325,3 +325,20 @@ Full architecture and security details are documented in [docs/CODE_EXECUTION_DE
 | Code execution & automated grading (Python, C, C++, Java, JS) | Implemented & verified |
 | Competitions | UI placeholder (static row; DB tables exist, no API) |
 | AI Mentor / AI Teaching Assistant | UI placeholder ("Under Integration") |
+
+## Operator tooling: first admin and teacher invites
+
+Public sign-up only creates students. Teachers/admins are provisioned by an operator:
+
+```powershell
+# Docker stack (prefix with: docker compose exec backend)
+python -m scripts.manage_users create-admin --email you@school.edu --name "Your Name"   # prompts for password (min 12)
+python -m scripts.manage_users invite --email teacher@school.edu --name "A Teacher" --role teacher
+python -m scripts.manage_users invite --email seeded@school.edu      # re-invite a pre-seeded (no-password) account
+python -m scripts.manage_users list                                   # staff + pending invites
+python -m scripts.manage_users promote --email x@school.edu --role teacher
+```
+
+The invite code is printed once (only a digest is stored) and expires after `INVITE_TTL_HOURS`.
+The teacher opens **Sign Up**, enters their email, any password and the invitation code.
+Passwords are never passed as arguments; for automation set `CODECLAN_ADMIN_PASSWORD`.
