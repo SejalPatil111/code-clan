@@ -29,7 +29,7 @@ from app.secrets_config import load_secret_key
 
 # No hardcoded fallback: production requires a strong SECRET_KEY (see app/secrets_config.py).
 SECRET_KEY = load_secret_key()
-TOKEN_TTL_SECONDS = int(os.getenv("TOKEN_TTL_SECONDS", str(60 * 60 * 24)))  # 24h
+TOKEN_TTL_SECONDS = int(os.getenv("TOKEN_TTL_SECONDS", str(60 * 60 * 8)))  # 8h default
 PBKDF2_ITERATIONS = 200_000
 
 _bearer = HTTPBearer(auto_error=False)
@@ -80,10 +80,13 @@ def _b64decode(data: str) -> bytes:
 
 
 def create_access_token(user: User) -> str:
+    now = int(time.time())
     payload = {
         "sub": user.id,
         "role": user.role,
-        "exp": int(time.time()) + TOKEN_TTL_SECONDS,
+        "tv": int(getattr(user, "token_version", 0) or 0),  # bumped on password change / revoke-all
+        "iat": now,
+        "exp": now + TOKEN_TTL_SECONDS,
     }
     body = _b64encode(json.dumps(payload, separators=(",", ":")).encode())
     sig = hmac.new(SECRET_KEY.encode(), body.encode(), hashlib.sha256).digest()
@@ -124,6 +127,10 @@ def get_current_user(
         raise unauthorized
     user = db.query(User).filter(User.id == payload.get("sub")).first()
     if not user:
+        raise unauthorized
+    # Session revocation: tokens issued before the last password change / revoke-all are dead.
+    # (Tokens minted before this feature carry no "tv" claim and count as version 0.)
+    if int(payload.get("tv", 0)) != int(user.token_version or 0):
         raise unauthorized
     return user
 

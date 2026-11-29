@@ -33,6 +33,8 @@ def ensure_invite_columns(engine) -> None:
         stmts.append("ALTER TABLE users ADD COLUMN invite_token_hash VARCHAR(128) NULL")
     if "invite_expires_at" not in cols:
         stmts.append("ALTER TABLE users ADD COLUMN invite_expires_at DATETIME NULL")
+    if "token_version" not in cols:
+        stmts.append("ALTER TABLE users ADD COLUMN token_version INT NOT NULL DEFAULT 0")
     for s in stmts:
         with engine.begin() as conn:
             conn.execute(text(s))
@@ -107,9 +109,25 @@ def promote(db: Session, email: str, role: str) -> User:
     if not user:
         raise UserAdminError("No account with that email.")
     user.role = role
+    user.token_version = int(user.token_version or 0) + 1  # old tokens carry the old role: revoke them
     db.commit()
     db.refresh(user)
     return user
+
+
+def issue_reset_code(db: Session, email: str) -> Tuple[User, str]:
+    """Operator recovery (e.g. the only admin forgot the password): one-time reset code for an activated account."""
+    user = _find(db, _validate_email(email))
+    if not user:
+        raise UserAdminError("No account with that email.")
+    if not user.password_hash:
+        raise UserAdminError("Account is not activated yet; use 'invite' instead.")
+    code = generate_invite_code()
+    user.invite_token_hash = hash_invite_code(code)
+    user.invite_expires_at = datetime.utcnow() + timedelta(hours=INVITE_TTL_HOURS)
+    db.commit()
+    db.refresh(user)
+    return user, code
 
 
 def list_staff_and_pending(db: Session):

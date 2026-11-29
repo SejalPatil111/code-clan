@@ -41,6 +41,17 @@ class RegisterRequest(BaseModel):
     invite_code: Optional[str] = Field(None, max_length=200)
 
 
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=1, max_length=128)
+
+
+class ResetPasswordRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=150)
+    reset_code: str = Field(..., min_length=1, max_length=200)
+    new_password: str = Field(..., min_length=1, max_length=128)
+
+
 class UserProvisionResponse(UserResponse):
     """Returned once when a teacher/admin provisions or re-invites an account."""
 

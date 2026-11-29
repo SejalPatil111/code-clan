@@ -29,6 +29,8 @@ class User(Base):
     # One-time activation code (SHA-256 digest) for accounts provisioned without a password.
     invite_token_hash = Column(String(128), nullable=True)
     invite_expires_at = Column(DateTime, nullable=True)
+    # Incremented to revoke every existing access token for this user (password change/reset, etc.).
+    token_version = Column(Integer, nullable=False, default=0, server_default="0")
     created_at = Column(DateTime, server_default=func.now())
 
     # Relationships

@@ -32,6 +32,15 @@ from app.auth import (
     verify_password,
 )
 from app.secrets_config import assert_distinct_in_production
+from app.audit import audit
+from app.password_policy import password_problem
+from app.web_security import (
+    CORS_ALLOW_HEADERS,
+    CORS_ALLOW_METHODS,
+    api_docs_enabled,
+    load_cors_origins,
+    security_headers_for,
+)
 from app.rate_limit import (
     MAX_UNFINISHED_SUBMISSIONS,
     client_ip,
@@ -97,6 +106,7 @@ from app.schemas import (
     AssignmentCreate,
     AssignmentResponse,
     AuthResponse,
+    ChangePasswordRequest,
     CodingTestCreate,
     CodingTestResponse,
     DatasetCreate,
@@ -108,6 +118,7 @@ from app.schemas import (
     ProblemResponse,
     PublicSubmissionCaseResult,
     RegisterRequest,
+    ResetPasswordRequest,
     RunSamplesRequest,
     RunSamplesResponse,
     SampleTestCaseResult,
@@ -151,6 +162,9 @@ def _run_lightweight_migrations():
         if "invite_expires_at" not in user_cols:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE users ADD COLUMN invite_expires_at DATETIME NULL"))
+        if "token_version" not in user_cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE users ADD COLUMN token_version INT NOT NULL DEFAULT 0"))
 
     if "problems" in table_names:
         prob_cols = {c["name"] for c in inspector.get_columns("problems")}
@@ -241,25 +255,36 @@ def _run_lightweight_migrations():
 
 _run_lightweight_migrations()
 
+_docs_on = api_docs_enabled()
 app = FastAPI(
     title="Code Clan API",
     description="Backend API for Code Clan — Collaborative Coding & Learning Platform",
     version="2.0.0",
+    # Interactive docs/schema are disabled in production unless ENABLE_API_DOCS=true.
+    docs_url="/docs" if _docs_on else None,
+    redoc_url="/redoc" if _docs_on else None,
+    openapi_url="/openapi.json" if _docs_on else None,
 )
 
-CORS_ORIGINS = [
-    o.strip()
-    for o in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
-    if o.strip()
-]
+# Validated at startup: production requires explicit https origins and no wildcards.
+CORS_ORIGINS = load_cors_origins()
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_credentials=False,  # auth is a Bearer header, not cookies - never allow credentialed CORS
+    allow_methods=CORS_ALLOW_METHODS,
+    allow_headers=CORS_ALLOW_HEADERS,
 )
+
+
+@app.middleware("http")
+async def _add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    forwarded_https = request.headers.get("x-forwarded-proto", "").lower() == "https"
+    for k, v in security_headers_for(request.url.path, request.url.scheme == "https" or forwarded_https).items():
+        response.headers.setdefault(k, v)
+    return response
 
 # Rate limiting state for /submissions/run-samples (per user_id, sliding 60s window)
 SAMPLE_RUN_RATE_LIMIT = int(os.getenv("SAMPLE_RUN_RATE_LIMIT_PER_MIN", "15"))
@@ -431,6 +456,9 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
         )
 
     email = _normalize_email(payload.email)
+    problem = password_problem(payload.password, email=email, name=payload.name)
+    if problem:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=problem)
     claim_key = f"{client_ip(request)}|{email}"
     wait = register_ip_window.hit(client_ip(request))
     if wait:
@@ -450,6 +478,7 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
         expired = bool(existing.invite_expires_at and existing.invite_expires_at < datetime.utcnow())
         if not verify_invite_code(payload.invite_code, existing.invite_token_hash) or expired:
             register_claim_lock.fail(claim_key)
+            audit("register_claim_failed", ip=client_ip(request), target_id=existing.id, outcome="denied")
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="This email is reserved. Activating it requires a valid invitation code "
@@ -473,6 +502,8 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
         db.commit()
         db.refresh(user)
 
+    audit("register", ip=client_ip(request), actor_id=user.id, actor_role=user.role,
+          activated_invite=bool(existing))
     return AuthResponse(access_token=create_access_token(user), user=user)
 
 
@@ -489,9 +520,11 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
 
     wait = login_ip_window.hit(ip)
     if wait:
+        audit("login_throttled", ip=ip, outcome="denied", email=email)
         raise too_many("Too many login attempts. Please wait and try again.", wait)
     wait = max(login_pair_lock.remaining_lock(pair_key), login_email_lock.remaining_lock(email))
     if wait:
+        audit("login_locked_out", ip=ip, outcome="denied", email=email)
         raise too_many("Too many failed login attempts for this account. Try again later.", wait)
 
     user = db.query(User).filter(func.lower(User.email) == email).first()
@@ -501,10 +534,100 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
     if not ok:
         login_pair_lock.fail(pair_key)
         login_email_lock.fail(email)
+        audit("login_failed", ip=ip, outcome="denied", email=email, target_id=user.id if user else None)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password.")
 
     login_pair_lock.success(pair_key)
     login_email_lock.success(email)
+    audit("login_success", ip=ip, actor_id=user.id, actor_role=user.role)
+    return AuthResponse(access_token=create_access_token(user), user=user)
+
+
+@app.post("/auth/change-password", response_model=AuthResponse, tags=["Auth"])
+def change_password(
+    payload: ChangePasswordRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Change your own password. Revokes every other session and returns a fresh token for this one."""
+    ip = client_ip(request)
+    key = f"pwchange:{current_user.id}"
+    wait = login_pair_lock.remaining_lock(key)
+    if wait:
+        raise too_many("Too many failed attempts. Try again later.", wait)
+    if not verify_password(payload.current_password, current_user.password_hash):
+        login_pair_lock.fail(key)
+        audit("password_change_failed", ip=ip, actor_id=current_user.id, actor_role=current_user.role, outcome="denied")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Current password is incorrect.")
+    login_pair_lock.success(key)
+    problem = password_problem(payload.new_password, email=current_user.email, name=current_user.name)
+    if problem:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=problem)
+    if verify_password(payload.new_password, current_user.password_hash):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="New password must differ from the current one.")
+    current_user.password_hash = hash_password(payload.new_password)
+    current_user.token_version = int(current_user.token_version or 0) + 1
+    current_user.invite_token_hash = None  # also cancels any outstanding reset code
+    current_user.invite_expires_at = None
+    db.commit()
+    db.refresh(current_user)
+    audit("password_changed", ip=ip, actor_id=current_user.id, actor_role=current_user.role)
+    return AuthResponse(access_token=create_access_token(current_user), user=current_user)
+
+
+@app.post("/auth/logout-all", tags=["Auth"])
+def logout_all_sessions(
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Revoke every access token issued to you (all devices, including this one)."""
+    current_user.token_version = int(current_user.token_version or 0) + 1
+    db.commit()
+    audit("sessions_revoked", ip=client_ip(request), actor_id=current_user.id, actor_role=current_user.role)
+    return {"message": "All sessions have been signed out."}
+
+
+@app.post("/auth/reset-password", response_model=AuthResponse, tags=["Auth"])
+def reset_password(payload: ResetPasswordRequest, request: Request, db: Session = Depends(get_db)):
+    """Complete a password reset with a one-time code issued by a teacher/admin (or the operator CLI)."""
+    ip = client_ip(request)
+    email = _normalize_email(payload.email)
+    key = f"reset:{ip}|{email}"
+    wait = register_ip_window.hit(f"reset:{ip}")
+    if wait:
+        raise too_many("Too many attempts. Please try again later.", wait)
+    wait = register_claim_lock.remaining_lock(key)
+    if wait:
+        raise too_many("Too many invalid reset codes. Try again later.", wait)
+
+    user = db.query(User).filter(func.lower(User.email) == email).first()
+    valid = bool(
+        user
+        and user.password_hash
+        and user.invite_token_hash
+        and not (user.invite_expires_at and user.invite_expires_at < datetime.utcnow())
+        and verify_invite_code(payload.reset_code, user.invite_token_hash)
+    )
+    if not valid:
+        register_claim_lock.fail(key)
+        audit("password_reset_failed", ip=ip, outcome="denied", email=email)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid or expired reset code.")
+    problem = password_problem(payload.new_password, email=user.email, name=user.name)
+    if problem:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=problem)
+
+    user.password_hash = hash_password(payload.new_password)
+    user.invite_token_hash = None  # one-time
+    user.invite_expires_at = None
+    user.token_version = int(user.token_version or 0) + 1  # kills sessions an attacker may hold
+    db.commit()
+    db.refresh(user)
+    register_claim_lock.success(key)
+    login_pair_lock.success(f"{ip}|{email}")
+    login_email_lock.success(email)
+    audit("password_reset", ip=ip, actor_id=user.id, actor_role=user.role)
     return AuthResponse(access_token=create_access_token(user), user=user)
 
 
@@ -544,6 +667,7 @@ def _provision_response(user: User, code: Optional[str]) -> UserProvisionRespons
 @app.post("/users", response_model=UserProvisionResponse, status_code=status.HTTP_201_CREATED, tags=["Users"])
 def create_user(
     user: UserCreate,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
@@ -572,12 +696,21 @@ def create_user(
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
+    audit(
+        "user_provisioned",
+        ip=client_ip(request),
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        target_id=new_user.id,
+        target_role=new_user.role,
+    )
     return _provision_response(new_user, code)
 
 
 @app.post("/users/{user_id}/invite", response_model=UserProvisionResponse, tags=["Users"])
 def reissue_user_invite(
     user_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
@@ -599,6 +732,52 @@ def reissue_user_invite(
     code = _issue_invite(target)
     db.commit()
     db.refresh(target)
+    audit(
+        "user_invite_reissued",
+        ip=client_ip(request),
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        target_id=target.id,
+        target_role=target.role,
+    )
+    return _provision_response(target, code)
+
+
+@app.post("/users/{user_id}/reset-code", response_model=UserProvisionResponse, tags=["Users"])
+def issue_user_reset_code(
+    user_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_teacher),
+):
+    """
+    Issue a one-time password-reset code for an already-activated account.
+    Teachers may only issue reset codes for students; admins may issue for any role.
+    """
+    target = db.query(User).filter(User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+    if current_user.role != "admin" and target.role != "student":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Teachers may only issue password reset codes for students.",
+        )
+    if not target.password_hash:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Account is not activated yet; issue an invite instead.",
+        )
+    code = _issue_invite(target)
+    db.commit()
+    db.refresh(target)
+    audit(
+        "user_reset_code_issued",
+        ip=client_ip(request),
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        target_id=target.id,
+        target_role=target.role,
+    )
     return _provision_response(target, code)
 
 
@@ -2655,8 +2834,9 @@ def evaluate_student_practical(
     practical_id: int,
     student_id: int,
     payload: AcademicPracticalEvaluateRequest,
+    request: Request,
     db: Session = Depends(get_db),
-    _teacher: User = Depends(require_teacher),
+    current_user: User = Depends(require_teacher),
 ):
     prac = db.query(AcademicPractical).filter(AcademicPractical.id == practical_id).first()
     if not prac:
@@ -2683,6 +2863,16 @@ def evaluate_student_practical(
 
     db.commit()
     db.refresh(prac)
+    audit(
+        "practical_evaluated",
+        ip=client_ip(request),
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        target_id=student_id,
+        practical_id=practical_id,
+        status=rec.status,
+        marks=rec.marks_obtained,
+    )
     return _build_practical_response(prac, db, include_student_list=True)
 
 

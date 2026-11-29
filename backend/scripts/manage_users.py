@@ -29,6 +29,7 @@ from app.user_admin import (
     create_admin_with_password,
     ensure_invite_columns,
     issue_invite,
+    issue_reset_code,
     list_staff_and_pending,
     promote,
 )
@@ -59,6 +60,9 @@ def main(argv=None) -> int:
 
     sub.add_parser("list", help="list staff accounts and pending invites")
 
+    rc = sub.add_parser("reset-code", help="issue a one-time password-reset code for an activated account")
+    rc.add_argument("--email", required=True)
+
     r = sub.add_parser("promote", help="change an account's role (operator only)")
     r.add_argument("--email", required=True)
     r.add_argument("--role", choices=ROLES, required=True)
@@ -84,6 +88,11 @@ def main(argv=None) -> int:
                 print("No staff or pending accounts.")
             for email, role, status in rows:
                 print(f"{email:40} {role:8} {status}")
+        elif args.cmd == "reset-code":
+            user, code = issue_reset_code(db, args.email)
+            print(f"One-time password-reset code for {user.email} (shown once, valid until {user.invite_expires_at:%Y-%m-%d %H:%M} UTC):")
+            print(f"  {code}")
+            print("The user submits it with their email and a new password (POST /auth/reset-password).")
         elif args.cmd == "promote":
             user = promote(db, args.email, args.role)
             print(f"{user.email} is now '{user.role}'.")
