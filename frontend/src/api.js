@@ -87,12 +87,57 @@ export function fetchMe() {
   return request("/auth/me", { errorMessage: "Session expired" });
 }
 
+export function changePassword(currentPassword, newPassword) {
+  return request("/auth/change-password", {
+    method: "POST",
+    body: { current_password: currentPassword, new_password: newPassword },
+    errorMessage: "Failed to change password",
+  });
+}
+
+export function logoutAllSessions() {
+  return request("/auth/logout-all", {
+    method: "POST",
+    errorMessage: "Failed to sign out of all sessions",
+  });
+}
+
+export function resetPassword({ email, reset_code, new_password }) {
+  return request("/auth/reset-password", {
+    method: "POST",
+    body: { email, reset_code, new_password },
+    errorMessage: "Password reset failed",
+  });
+}
+
 // =========================================================
 // CORE RESOURCES
 // =========================================================
 
 export function fetchUsers(role = null) {
   return request(withQuery("/users", { role }), { errorMessage: "Failed to fetch users" });
+}
+
+export function createUser({ name, email, role = "student" }) {
+  return request("/users", {
+    method: "POST",
+    body: { name, email, role },
+    errorMessage: "Failed to provision user",
+  });
+}
+
+export function reissueUserInvite(userId) {
+  return request(`/users/${userId}/invite`, {
+    method: "POST",
+    errorMessage: "Failed to re-issue invite code",
+  });
+}
+
+export function issueUserResetCode(userId) {
+  return request(`/users/${userId}/reset-code`, {
+    method: "POST",
+    errorMessage: "Failed to issue password reset code",
+  });
 }
 
 export function fetchProblems(filters = {}) {

@@ -41,5 +41,12 @@ export default function Root() {
   }
 
   // key forces a clean App state when a different user logs in
-  return <App key={session.user.id} currentUser={session.user} onLogout={logout} />;
+  return (
+    <App
+      key={session.user.id}
+      currentUser={session.user}
+      onLogout={logout}
+      onSessionUpdate={handleAuthenticated}
+    />
+  );
 }

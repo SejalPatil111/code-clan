@@ -64,6 +64,7 @@ import {
 import TeacherDashboard from "./components/TeacherDashboard";
 import StudentDashboard from "./components/StudentDashboard";
 import StudentRoster from "./components/StudentRoster";
+import AccountSecurityModal from "./components/AccountSecurityModal";
 import CodingWorkspace from "./components/CodingWorkspace";
 import {
   getCleanStarterTemplate,
@@ -133,12 +134,13 @@ const PAGE_TITLES = {
   },
 };
 
-export default function App({ currentUser, onLogout }) {
+export default function App({ currentUser, onLogout, onSessionUpdate }) {
   const userRole = currentUser.role;
   const isTeacher = userRole === "teacher" || userRole === "admin";
   const navItems = isTeacher ? TEACHER_NAV : STUDENT_NAV;
 
   const [activeTab, setActiveTab] = useState("dashboard");
+  const [showAccountSecurity, setShowAccountSecurity] = useState(false);
   const [usersList, setUsersList] = useState([]);
 
   // Practice state
@@ -328,22 +330,25 @@ export default function App({ currentUser, onLogout }) {
 
   // Load initial data
   useEffect(() => {
-    loadUsers();
+    if (isTeacher) {
+      loadUsers();
+      fetchExecutionSecurityStatus()
+        .then((st) => setSecurityStatus(st))
+        .catch(() => {});
+    }
     loadProblems();
     loadSubmissions();
     loadAssignments();
     loadPracticals();
     loadCodingTests();
     loadLeaderboardData();
-    fetchExecutionSecurityStatus()
-      .then((st) => setSecurityStatus(st))
-      .catch(() => {});
     fetchEnvironments()
       .then((res) => setEnvironmentsCatalog(res.environments || []))
       .catch(() => {});
   }, []);
 
   const loadUsers = async () => {
+    if (!isTeacher) return;
     try {
       const data = await fetchUsers();
       setUsersList(data);
@@ -1781,11 +1786,28 @@ export default function App({ currentUser, onLogout }) {
               {isTeacher ? "Teacher Workspace" : "Student Workspace"}
             </span>
             <span style={{ fontSize: 13, color: "var(--text-muted)" }}>{currentUser.email}</span>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              onClick={() => setShowAccountSecurity(true)}
+              title="Change password or revoke sessions"
+            >
+              <Shield size={14} /> Security
+            </button>
             <button className="btn btn-outline btn-sm" onClick={onLogout}>
               <LogOut size={14} /> Log out
             </button>
           </div>
         </header>
+
+        {showAccountSecurity && (
+          <AccountSecurityModal
+            currentUser={currentUser}
+            onClose={() => setShowAccountSecurity(false)}
+            onSessionUpdate={onSessionUpdate}
+            onLogout={onLogout}
+          />
+        )}
 
         <main className="content-area">
           {networkError && (
@@ -4208,7 +4230,9 @@ export default function App({ currentUser, onLogout }) {
           {/* ========================================================= */}
           {/* 8. TEACHER WORKSPACE (teachers only) */}
           {/* ========================================================= */}
-          {isTeacher && activeTab === "students" && <StudentRoster />}
+          {isTeacher && activeTab === "students" && (
+            <StudentRoster currentUser={currentUser} onUserProvisioned={loadUsers} />
+          )}
 
           {isTeacher && activeTab === "teacher_workspace" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>

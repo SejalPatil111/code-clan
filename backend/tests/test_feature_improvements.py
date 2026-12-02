@@ -13,10 +13,14 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 import unittest
 import urllib.error
 import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from live_auth_helper import provision_and_login_teacher  # noqa: E402
 
 
 API_BASE = os.getenv("CODECLAN_API_URL", "http://localhost:8000")
@@ -53,18 +57,12 @@ class FeatureImprovementsVerificationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.ts = int(time.time())
-        _, t_res = _api(
-            "POST",
-            "/auth/register",
-            {
-                "name": f"Prof. Feature Verifier {cls.ts}",
-                "email": f"prof_feat_{cls.ts}@codeclan.edu",
-                "password": "Password123!",
-                "role": "teacher",
-            },
+        cls.teacher_token, cls.teacher_user = provision_and_login_teacher(
+            API_BASE,
+            f"Prof. Feature Verifier {cls.ts}",
+            f"prof_feat_{cls.ts}@codeclan.edu",
+            "FeatT3acher!99",
         )
-        cls.teacher_token = t_res["access_token"]
-        cls.teacher_user = t_res["user"]
 
         _, s1_res = _api(
             "POST",
@@ -72,7 +70,7 @@ class FeatureImprovementsVerificationTests(unittest.TestCase):
             {
                 "name": f"Aarav Test {cls.ts}",
                 "email": f"aarav_feat_{cls.ts}@codeclan.edu",
-                "password": "Password123!",
+                "password": "FeatStud1!99",
                 "role": "student",
             },
         )
@@ -85,7 +83,7 @@ class FeatureImprovementsVerificationTests(unittest.TestCase):
             {
                 "name": f"Priya Test {cls.ts}",
                 "email": f"priya_feat_{cls.ts}@codeclan.edu",
-                "password": "Password123!",
+                "password": "FeatStud2!99",
                 "role": "student",
             },
         )
@@ -437,6 +435,22 @@ class FeatureImprovementsVerificationTests(unittest.TestCase):
         self.assertFalse(my_t_before["xp_awarded"])
         self.assertEqual(my_t_before["my_status"], "not_started")
 
+        # Submit an actual coding-test attempt (anti-XP-farming requires >= 1 submission)
+        code, ct_sub = _api(
+            "POST",
+            "/submissions",
+            {
+                "problem_id": self.prob1_id,
+                "language": "python",
+                "code": "import sys\nprint(sum(map(int, sys.stdin.read().split())))\n",
+                "submission_type": "coding_test",
+                "coding_test_id": test_id,
+            },
+            token=self.s1_token,
+        )
+        self.assertEqual(code, 201, ct_sub)
+        self._wait_for_submission(ct_sub["id"], self.s1_token)
+
         # Complete coding test -> status becomes completed and +10 XP is awarded
         code, comp1 = _api("POST", f"/coding-tests/{test_id}/complete", token=self.s1_token)
         self.assertEqual(code, 200, comp1)
@@ -478,8 +492,11 @@ class FeatureImprovementsVerificationTests(unittest.TestCase):
             self.assertEqual(code, 200, f"{lang} failed: {res}")
             self.assertEqual(res["status"], "Accepted", f"{lang} verdict: {res}")
 
-        # Scenario 19: Security status & cross-student protection (403)
-        code, sec = _api("GET", "/execution/security-status", token=self.s1_token)
+        # Scenario 19: Security status (teacher-only) & cross-student protection (403)
+        code_stu_sec, _ = _api("GET", "/execution/security-status", token=self.s1_token)
+        self.assertEqual(code_stu_sec, 403)
+
+        code, sec = _api("GET", "/execution/security-status", token=self.teacher_token)
         self.assertEqual(code, 200)
         self.assertEqual(sec.get("container_verification_failures", 0), 0)
 

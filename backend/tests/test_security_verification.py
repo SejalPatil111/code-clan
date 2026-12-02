@@ -10,11 +10,15 @@ Run from repository root:
 """
 
 import json
+import os
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from live_auth_helper import provision_and_login_teacher  # noqa: E402
 
 BASE_URL = "http://localhost:8000"
 
@@ -42,13 +46,15 @@ def _req(method: str, path: str, token: str | None = None, body: dict | None = N
 
 
 def _ensure_user(name: str, email: str, password: str, role: str) -> tuple[str, dict]:
+    if role == "teacher":
+        return provision_and_login_teacher(BASE_URL, name, email, password)
     code, data = _req("POST", "/auth/login", body={"email": email, "password": password})
     if code == 200:
         return data["access_token"], data["user"]
     code, data = _req(
         "POST",
         "/auth/register",
-        body={"name": name, "email": email, "password": password, "role": role},
+        body={"name": name, "email": email, "password": password, "role": "student"},
     )
     assert code in (200, 201), f"Auth failed for {email}: {code} {data}"
     return data["access_token"], data["user"]
@@ -77,18 +83,20 @@ def main() -> int:
     print("CodeClan Phase 3 — Automated Sandbox & Deployment Security Verification")
     print("=" * 78)
 
-    # Authenticate or register test accounts
-    teacher_token, teacher_user = _ensure_user("Sec Teacher", "sec.teacher@codeclan.edu", "teacher123", "teacher")
-    student1_token, student1_user = _ensure_user("Sec Student 1", "sec.student1@codeclan.edu", "student123", "student")
-    student2_token, student2_user = _ensure_user("Sec Student 2", "sec.student2@codeclan.edu", "student123", "student")
+    # Authenticate or register test accounts (strong passwords meeting password policy)
+    teacher_token, teacher_user = _ensure_user("Sec Teacher", "sec.teacher@codeclan.edu", "SecT3acher!99", "teacher")
+    student1_token, student1_user = _ensure_user("Sec Student 1", "sec.student1@codeclan.edu", "SecStud1!99", "student")
+    student2_token, student2_user = _ensure_user("Sec Student 2", "sec.student2@codeclan.edu", "SecStud2!99", "student")
 
     # Fetch problems and ensure Problem #1 has a known hidden test case
     code, problems = _req("GET", "/problems", token=student1_token)
     assert code == 200 and len(problems) > 0, "No problems found"
     prob_id = problems[0]["id"]
 
-    # 1. Runtime Security Honesty & Fail-Closed Production Mode Verification
-    code, sec_status = _req("GET", "/execution/security-status", token=student1_token)
+    # 1. Runtime Security Honesty & Fail-Closed Production Mode Verification (teacher-only endpoint)
+    stu_sec_code, _ = _req("GET", "/execution/security-status", token=student1_token)
+    assert stu_sec_code == 403, f"Expected 403 for student on /execution/security-status, got {stu_sec_code}"
+    code, sec_status = _req("GET", "/execution/security-status", token=teacher_token)
     assert code == 200, f"/execution/security-status failed: {code} {sec_status}"
     if sec_status.get("active_runtime") == "runsc" and sec_status.get("gvisor_verified") is True:
         honesty_ok = (
@@ -404,7 +412,7 @@ print("LEAKED" if leaked else "CLEAN_ISOLATED_WORKSPACE")
 
     # 14. Guaranteed Container Cleanup After All Failures & Timeouts
     time.sleep(0.5)
-    _, sec_after = _req("GET", "/execution/security-status", token=student1_token)
+    _, sec_after = _req("GET", "/execution/security-status", token=teacher_token)
     lingering = sec_after.get("active_sandbox_containers", [])
     cleanup_ok = len(lingering) == 0
     record(

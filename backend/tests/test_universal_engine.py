@@ -15,11 +15,15 @@ import io
 import json
 import os
 import struct
+import sys
 import time
 import unittest
 import urllib.error
 import urllib.request
 import zlib
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from live_auth_helper import provision_and_login_teacher  # noqa: E402
 
 
 API_BASE = os.getenv("CODECLAN_API_URL", "http://localhost:8000")
@@ -72,18 +76,13 @@ class UniversalExecutionEngineTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         ts = int(time.time())
-        # Register teacher & two students
-        _, t_res = _api(
-            "POST",
-            "/auth/register",
-            {
-                "name": "Universal Engine Teacher",
-                "email": f"ue_teacher_{ts}@codeclan.edu",
-                "password": "Password123!",
-                "role": "teacher",
-            },
+        # Provision teacher via invite flow & register student
+        cls.teacher_token, _ = provision_and_login_teacher(
+            API_BASE,
+            "Universal Engine Teacher",
+            f"ue_teacher_{ts}@codeclan.edu",
+            "UET3acher!99",
         )
-        cls.teacher_token = t_res["access_token"]
 
         _, s1_res = _api(
             "POST",
@@ -91,7 +90,7 @@ class UniversalExecutionEngineTests(unittest.TestCase):
             {
                 "name": "Universal Student One",
                 "email": f"ue_student1_{ts}@codeclan.edu",
-                "password": "Password123!",
+                "password": "UEStud1!99",
                 "role": "student",
             },
         )
@@ -134,13 +133,13 @@ class UniversalExecutionEngineTests(unittest.TestCase):
     # 1. Environment Registry & Security Status Verification
     # ------------------------------------------------------------------
     def test_01_environments_and_security_status(self) -> None:
-        code, env_data = _api("GET", "/environments")
+        code, env_data = _api("GET", "/environments", token=self.student_token)
         self.assertEqual(code, 200)
         env_ids = {e["id"] for e in env_data["environments"]}
         expected_ids = {"cp", "datascience", "ml", "cv", "nlp", "dl-torch", "dl-tf", "scientific"}
         self.assertTrue(expected_ids.issubset(env_ids))
 
-        code, sec = _api("GET", "/execution/security-status")
+        code, sec = _api("GET", "/execution/security-status", token=self.teacher_token)
         self.assertEqual(code, 200)
         self.assertEqual(sec["container_verification_failures"], 0)
         cv = sec["containers_verified"]

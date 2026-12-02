@@ -1,11 +1,18 @@
 import { useState } from "react";
-import { GraduationCap, BookOpen, LogIn, UserPlus } from "lucide-react";
-import { login, register } from "../api";
+import { GraduationCap, BookOpen, LogIn, UserPlus, KeyRound } from "lucide-react";
+import { login, register, resetPassword } from "../api";
 import "./dashboard.css";
 
 export default function LoginPage({ onAuthenticated }) {
-  const [mode, setMode] = useState("login"); // 'login' | 'register'
-  const [form, setForm] = useState({ name: "", email: "", password: "", role: "student", invite_code: "" });
+  const [mode, setMode] = useState("login"); // 'login' | 'register' | 'reset'
+  const [form, setForm] = useState({
+    name: "",
+    email: "",
+    password: "",
+    role: "student",
+    invite_code: "",
+    reset_code: "",
+  });
   const [error, setError] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
 
@@ -16,16 +23,24 @@ export default function LoginPage({ onAuthenticated }) {
     setError(null);
     setIsLoading(true);
     try {
-      const res =
-        mode === "login"
-          ? await login(form.email.trim(), form.password)
-          : await register({
-              name: form.name.trim(),
-              email: form.email.trim(),
-              password: form.password,
-              role: "student", // public sign-up always creates a student account
-              invite_code: form.invite_code.trim() || undefined,
-            });
+      let res;
+      if (mode === "login") {
+        res = await login(form.email.trim(), form.password);
+      } else if (mode === "register") {
+        res = await register({
+          name: form.name.trim(),
+          email: form.email.trim(),
+          password: form.password,
+          role: "student", // public sign-up always creates a student account
+          invite_code: form.invite_code.trim() || undefined,
+        });
+      } else {
+        res = await resetPassword({
+          email: form.email.trim(),
+          reset_code: form.reset_code.trim(),
+          new_password: form.password,
+        });
+      }
       onAuthenticated(res.access_token, res.user);
     } catch (err) {
       setError(err.message);
@@ -37,7 +52,22 @@ export default function LoginPage({ onAuthenticated }) {
   const switchMode = (next) => {
     setMode(next);
     setError(null);
+    setForm((prev) => ({ ...prev, password: "" }));
   };
+
+  const heading =
+    mode === "login"
+      ? "Welcome back"
+      : mode === "register"
+        ? "Create your account"
+        : "Reset your password";
+
+  const subtitle =
+    mode === "login"
+      ? "Log in to open your dashboard."
+      : mode === "register"
+        ? "Create a student account, or activate an invited account with your one-time code."
+        : "Enter the one-time reset code provided by your instructor or administrator.";
 
   return (
     <div className="auth-page">
@@ -92,12 +122,8 @@ export default function LoginPage({ onAuthenticated }) {
 
       <section className="auth-form-wrap">
         <div className="auth-card">
-          <h2>{mode === "login" ? "Welcome back" : "Create your account"}</h2>
-          <p style={{ color: "var(--text-muted)", fontSize: 14 }}>
-            {mode === "login"
-              ? "Log in to open your dashboard."
-              : "Create a student account. Teacher accounts are issued by your administrator."}
-          </p>
+          <h2>{heading}</h2>
+          <p style={{ color: "var(--text-muted)", fontSize: 14 }}>{subtitle}</p>
 
           <div className="auth-tabs">
             <button type="button" className={mode === "login" ? "active" : ""} onClick={() => switchMode("login")}>
@@ -109,6 +135,9 @@ export default function LoginPage({ onAuthenticated }) {
               onClick={() => switchMode("register")}
             >
               Sign Up
+            </button>
+            <button type="button" className={mode === "reset" ? "active" : ""} onClick={() => switchMode("reset")}>
+              Reset Password
             </button>
           </div>
 
@@ -155,14 +184,28 @@ export default function LoginPage({ onAuthenticated }) {
               />
             </div>
 
+            {mode === "reset" && (
+              <div className="form-group">
+                <label className="form-label">One-Time Reset Code</label>
+                <input
+                  className="form-input"
+                  required
+                  autoComplete="off"
+                  placeholder="Paste code from your instructor or admin"
+                  value={form.reset_code}
+                  onChange={update("reset_code")}
+                />
+              </div>
+            )}
+
             <div className="form-group">
-              <label className="form-label">Password</label>
+              <label className="form-label">{mode === "reset" ? "New Password" : "Password"}</label>
               <input
                 type="password"
                 className="form-input"
                 required
-                minLength={mode === "register" ? 6 : 1}
-                placeholder={mode === "register" ? "At least 6 characters" : "Your password"}
+                minLength={mode === "login" ? 1 : 8}
+                placeholder={mode === "login" ? "Your password" : "At least 8 characters (avoid common passwords)"}
                 value={form.password}
                 onChange={update("password")}
                 autoComplete={mode === "login" ? "current-password" : "new-password"}
@@ -170,15 +213,50 @@ export default function LoginPage({ onAuthenticated }) {
             </div>
 
             <button type="submit" className="btn btn-primary" style={{ width: "100%", padding: 12 }} disabled={isLoading}>
-              {mode === "login" ? <LogIn size={16} /> : <UserPlus size={16} />}
-              {isLoading ? "Please wait..." : mode === "login" ? "Log In" : "Create Account"}
+              {mode === "login" ? (
+                <LogIn size={16} />
+              ) : mode === "register" ? (
+                <UserPlus size={16} />
+              ) : (
+                <KeyRound size={16} />
+              )}
+              {isLoading
+                ? "Please wait..."
+                : mode === "login"
+                  ? "Log In"
+                  : mode === "register"
+                    ? "Create Account"
+                    : "Update Password & Log In"}
             </button>
           </form>
 
           {mode === "register" && (
             <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 14 }}>
-              Already in the system without a password? Sign up with the same email to set one. Your
-              existing role is kept.
+              Teacher or pre-provisioned account? Enter your assigned email along with the one-time
+              invitation code from your instructor or administrator.
+            </p>
+          )}
+
+          {mode === "login" && (
+            <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 14 }}>
+              Forgot your password? Ask your instructor or administrator for a one-time reset code,
+              then open the{" "}
+              <button
+                type="button"
+                onClick={() => switchMode("reset")}
+                style={{
+                  background: "none",
+                  border: "none",
+                  padding: 0,
+                  color: "var(--primary)",
+                  cursor: "pointer",
+                  fontWeight: 600,
+                  fontSize: 12,
+                }}
+              >
+                Reset Password
+              </button>{" "}
+              tab.
             </p>
           )}
         </div>

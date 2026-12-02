@@ -14,10 +14,14 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 import unittest
 import urllib.error
 import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from live_auth_helper import provision_and_login_teacher  # noqa: E402
 
 API_BASE = os.getenv("CODECLAN_API_URL", "http://localhost:8000")
 
@@ -53,19 +57,12 @@ class WorkspaceImprovementsVerificationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.ts = int(time.time())
-        code, t_res = _api(
-            "POST",
-            "/auth/register",
-            {
-                "name": f"Prof. Workspace Verifier {cls.ts}",
-                "email": f"prof_ws_{cls.ts}@codeclan.edu",
-                "password": "Password123!",
-                "role": "teacher",
-            },
+        cls.teacher_token, cls.teacher_user = provision_and_login_teacher(
+            API_BASE,
+            f"Prof. Workspace Verifier {cls.ts}",
+            f"prof_ws_{cls.ts}@codeclan.edu",
+            "WsT3acher!99",
         )
-        assert code in (200, 201), f"Teacher register failed: {code} {t_res}"
-        cls.teacher_token = t_res["access_token"]
-        cls.teacher_user = t_res["user"]
 
         code, s_res = _api(
             "POST",
@@ -73,7 +70,7 @@ class WorkspaceImprovementsVerificationTests(unittest.TestCase):
             {
                 "name": f"Student Workspace Verifier {cls.ts}",
                 "email": f"student_ws_{cls.ts}@codeclan.edu",
-                "password": "Password123!",
+                "password": "WsStud1!99",
                 "role": "student",
             },
         )
