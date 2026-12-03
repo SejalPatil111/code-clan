@@ -48,15 +48,17 @@ def _issue_invite_code(email: str, name: str, role: str = "teacher") -> str:
     try:
         from app.database import SessionLocal
         from app.user_admin import issue_invite
+    except ImportError:
+        SessionLocal = None
+        issue_invite = None
 
+    if SessionLocal is not None and issue_invite is not None:
         db = SessionLocal()
         try:
             _, code, _ = issue_invite(db, email, role=role, name=name)
             return code
         finally:
             db.close()
-    except Exception:
-        pass
 
     # 2. Host invocation fallback via docker compose exec
     proc = subprocess.run(

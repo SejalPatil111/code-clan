@@ -84,9 +84,9 @@ def main() -> int:
     print("=" * 78)
 
     # Authenticate or register test accounts (strong passwords meeting password policy)
-    teacher_token, teacher_user = _ensure_user("Sec Teacher", "sec.teacher@codeclan.edu", "SecT3acher!99", "teacher")
-    student1_token, student1_user = _ensure_user("Sec Student 1", "sec.student1@codeclan.edu", "SecStud1!99", "student")
-    student2_token, student2_user = _ensure_user("Sec Student 2", "sec.student2@codeclan.edu", "SecStud2!99", "student")
+    teacher_token, teacher_user = _ensure_user("Sec Teacher", "sec.teacher.v2@codeclan.edu", "SecT3acher!99", "teacher")
+    student1_token, student1_user = _ensure_user("Sec Student 1", "sec.student1.v2@codeclan.edu", "SecStud1!99", "student")
+    student2_token, student2_user = _ensure_user("Sec Student 2", "sec.student2.v2@codeclan.edu", "SecStud2!99", "student")
 
     # Fetch problems and ensure Problem #1 has a known hidden test case
     code, problems = _req("GET", "/problems", token=student1_token)
