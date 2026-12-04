@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-security-tests:
+    name: Backend security regression tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install dependencies
+        run: pip install -r requirements.txt pytest httpx
+      - name: Run security test suite (offline, throw-away SQLite)
+        run: python -m pytest tests/security -q
+
+  frontend:
+    name: Frontend lint and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: ESLint
+        run: npx eslint src
+      - name: Production build
+        run: npm run build
+
+  dependency-audit:
+    name: Dependency vulnerability scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: pip-audit (backend)
+        run: |
+          pip install pip-audit
+          pip-audit -r backend/requirements.txt --strict
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: npm audit (frontend, fail on high/critical)
+        working-directory: frontend
+        run: npm audit --audit-level=high
+
+  compose-config:
+    name: Docker Compose / production image checks
+    runs-on: ubuntu-latest
+    env:
+      # Throw-away values only so `compose config` can interpolate; never used to run anything.
+      SECRET_KEY: ci-config-check-secret-key-aaaaaaaaaaaaaaaaaaaa
+      GRADER_INTERNAL_TOKEN: ci-config-check-grader-token-bbbbbbbbbbbbbbbbbb
+      MYSQL_PASSWORD: ci-config-check
+      MYSQL_ROOT_PASSWORD: ci-config-check
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate compose files
+        run: |
+          docker compose -f docker-compose.yml config -q
+          docker compose -f docker-compose.prod.yml config -q
+      - name: Build production frontend image (nginx)
+        run: docker build -f frontend/Dockerfile.prod -t codeclan-frontend-prod frontend

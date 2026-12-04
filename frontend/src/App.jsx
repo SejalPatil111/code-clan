@@ -1,6 +1,5 @@
 import { useState, useEffect } from "react";
 import {
-  Code,
   LayoutDashboard,
   FileCode2,
   BookOpen,
@@ -15,17 +14,11 @@ import {
   Send,
   PlusCircle,
   AlertCircle,
-  TrendingUp,
   Award,
   Zap,
-  ChevronRight,
-  BookMarked,
-  Filter,
   Users,
   CheckSquare,
   Square,
-  Calendar,
-  Medal,
   Timer,
   Check,
   Shield,
@@ -33,6 +26,7 @@ import {
   LogOut,
   ArrowLeft,
   Save,
+  UserCog,
 } from "lucide-react";
 
 import {
@@ -65,6 +59,8 @@ import TeacherDashboard from "./components/TeacherDashboard";
 import StudentDashboard from "./components/StudentDashboard";
 import StudentRoster from "./components/StudentRoster";
 import AccountSecurityModal from "./components/AccountSecurityModal";
+import UserManagement from "./components/UserManagement";
+import { PREVIEW_TABS, PREVIEW_TABS_ENABLED } from "./featureFlags";
 import CodingWorkspace from "./components/CodingWorkspace";
 import {
   getCleanStarterTemplate,
@@ -78,10 +74,6 @@ import {
 import { StatusBadge, AssignmentStatusBadge } from "./components/ui";
 import "./App.css";
 import "./components/dashboard.css";
-
-function getLanguageTemplate(language, problem = null) {
-  return getCleanStarterTemplate(language, problem);
-}
 
 // Sidebar navigation per role. `tab` maps to a content section; `sub` selects a
 // teacher workspace panel.
@@ -109,6 +101,7 @@ const TEACHER_NAV = [
   { tab: "teacher_workspace", sub: "manage", label: "Manage Activities", icon: CheckSquare },
   { section: "Students" },
   { tab: "students", label: "Student Progress", icon: Users },
+  { tab: "users", label: "Users & Invites", icon: UserCog },
   { tab: "submissions", label: "Class Submissions", icon: History },
   { tab: "leaderboard", label: "Leaderboard", icon: Award },
   { section: "More" },
@@ -126,6 +119,7 @@ const PAGE_TITLES = {
   submissions: { student: "My Submission History", teacher: "Class Submission Records" },
   ai_mentor: { student: "AI Mentor & Tutor Assistance", teacher: "AI Teaching Assistant" },
   students: "Student Roster & Progress",
+  users: "Users & Invites",
   teacher_workspace: {
     create_problem: "Question Bank: Create Problem",
     create_assignment: "Create & Assign Coursework",
@@ -134,10 +128,17 @@ const PAGE_TITLES = {
   },
 };
 
+// Hides unfinished tabs (Competitions / AI Mentor) unless VITE_ENABLE_PREVIEW_TABS=true, and drops
+// section headings that would be left empty.
+function visibleNavItems(items) {
+  const filtered = items.filter((item) => item.section || PREVIEW_TABS_ENABLED || !PREVIEW_TABS.includes(item.tab));
+  return filtered.filter((item, idx) => !item.section || (filtered[idx + 1] && !filtered[idx + 1].section));
+}
+
 export default function App({ currentUser, onLogout, onSessionUpdate }) {
   const userRole = currentUser.role;
   const isTeacher = userRole === "teacher" || userRole === "admin";
-  const navItems = isTeacher ? TEACHER_NAV : STUDENT_NAV;
+  const navItems = visibleNavItems(isTeacher ? TEACHER_NAV : STUDENT_NAV);
 
   const [activeTab, setActiveTab] = useState("dashboard");
   const [showAccountSecurity, setShowAccountSecurity] = useState(false);
@@ -154,7 +155,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
   const [newFileNameInput, setNewFileNameInput] = useState("");
   const [selectedLanguage, setSelectedLanguage] = useState("python");
   const [practicePasteRestricted, setPracticePasteRestricted] = useState(false);
-  const [environmentsCatalog, setEnvironmentsCatalog] = useState([]);
+  const [, setEnvironmentsCatalog] = useState([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isRunningSamples, setIsRunningSamples] = useState(false);
   const [sampleRunResult, setSampleRunResult] = useState(null);
@@ -320,32 +321,13 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
   // Active Student Test Session (Proctored Environment)
   const [activeTestSession, setActiveTestSession] = useState(null); // { test, problemDetails, timeRemaining, activeProblemIndex, answers: { [probId]: code }, violationWarnings: 0, status: 'in_progress' | 'submitted' }
   const [testEditorLanguage, setTestEditorLanguage] = useState("python");
-  const [testRunOutput, setTestRunOutput] = useState(null);
+  const [, setTestRunOutput] = useState(null);
   const [testSampleResult, setTestSampleResult] = useState(null);
   const [testSubmissionResult, setTestSubmissionResult] = useState(null);
   const [isTestRunningSamples, setIsTestRunningSamples] = useState(false);
   const [isTestEvaluating, setIsTestEvaluating] = useState(false);
   const [tabSwitchAlert, setTabSwitchAlert] = useState(false);
   const [securityStatus, setSecurityStatus] = useState(null);
-
-  // Load initial data
-  useEffect(() => {
-    if (isTeacher) {
-      loadUsers();
-      fetchExecutionSecurityStatus()
-        .then((st) => setSecurityStatus(st))
-        .catch(() => {});
-    }
-    loadProblems();
-    loadSubmissions();
-    loadAssignments();
-    loadPracticals();
-    loadCodingTests();
-    loadLeaderboardData();
-    fetchEnvironments()
-      .then((res) => setEnvironmentsCatalog(res.environments || []))
-      .catch(() => {});
-  }, []);
 
   const loadUsers = async () => {
     if (!isTeacher) return;
@@ -468,6 +450,32 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
       console.error("Error loading leaderboard:", err);
     }
   };
+
+  // Load initial data
+  useEffect(() => {
+    let active = true;
+    Promise.resolve().then(() => {
+      if (!active) return;
+      if (isTeacher) {
+        loadUsers();
+        fetchExecutionSecurityStatus()
+          .then((st) => setSecurityStatus(st))
+          .catch(() => {});
+      }
+      loadProblems();
+      loadSubmissions();
+      loadAssignments();
+      loadPracticals();
+      loadCodingTests();
+      loadLeaderboardData();
+      fetchEnvironments()
+        .then((res) => setEnvironmentsCatalog(res.environments || []))
+        .catch(() => {});
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const getActiveContextKey = (overrideCtx = null) => {
     if (overrideCtx) return overrideCtx;
@@ -1227,6 +1235,40 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
     );
   };
 
+  // Final Submit Test Handler (Manual or Timer Auto-Submit)
+  const handleFinalSubmitTest = async (isAutoSubmit = false) => {
+    if (!activeTestSession) return;
+    const testId = activeTestSession.test.id;
+    const activeUserId = currentUser.id;
+
+    setCompletingTestId(testId);
+
+    try {
+      const res = await completeCodingTest(testId, activeUserId);
+      const testTitle = activeTestSession.test.title;
+      setActiveTestSession(null);
+      setTabSwitchAlert(false);
+
+      if (isAutoSubmit) {
+        alert(
+          `⏰ Time is up! Your timed coding test "${testTitle}" has been submitted. Evaluated Score: ${res.score ?? 0}/${res.max_score ?? 0} pts • Total XP: ${res.xp ?? 0} XP.`
+        );
+      } else {
+        setTestActionMsg({
+          type: "success",
+          text: `🎉 Test "${testTitle}" finalized! Evaluated Score: ${res.score ?? 0}/${res.max_score ?? 0} pts • Your Total XP is now ${res.xp ?? 0} XP.`,
+        });
+      }
+
+      await loadCodingTests();
+      await loadLeaderboardData();
+    } catch (err) {
+      alert("Error completing test: " + err.message);
+    } finally {
+      setCompletingTestId(null);
+    }
+  };
+
   // Timer countdown and Anti-Cheat Event Listeners
   useEffect(() => {
     if (!activeTestSession || activeTestSession.status !== "in_progress") return;
@@ -1387,61 +1429,6 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
       alert("Error saving problem solution: " + err.message);
     } finally {
       setIsTestEvaluating(false);
-    }
-  };
-
-  // Final Submit Test Handler (Manual or Timer Auto-Submit)
-  const handleFinalSubmitTest = async (isAutoSubmit = false) => {
-    if (!activeTestSession) return;
-    const testId = activeTestSession.test.id;
-    const activeUserId = currentUser.id;
-
-    setCompletingTestId(testId);
-
-    try {
-      const res = await completeCodingTest(testId, activeUserId);
-      const testTitle = activeTestSession.test.title;
-      setActiveTestSession(null);
-      setTabSwitchAlert(false);
-
-      if (isAutoSubmit) {
-        alert(
-          `⏰ Time is up! Your timed coding test "${testTitle}" has been submitted. Evaluated Score: ${res.score ?? 0}/${res.max_score ?? 0} pts • Total XP: ${res.xp ?? 0} XP.`
-        );
-      } else {
-        setTestActionMsg({
-          type: "success",
-          text: `🎉 Test "${testTitle}" finalized! Evaluated Score: ${res.score ?? 0}/${res.max_score ?? 0} pts • Your Total XP is now ${res.xp ?? 0} XP.`,
-        });
-      }
-
-      await loadCodingTests();
-      await loadLeaderboardData();
-    } catch (err) {
-      alert("Error completing test: " + err.message);
-    } finally {
-      setCompletingTestId(null);
-    }
-  };
-
-  // Student Test Complete Handler
-  const handleStudentCompleteTest = async (testId) => {
-    const activeUserId = currentUser.id;
-    setCompletingTestId(testId);
-    setTestActionMsg(null);
-
-    try {
-      const res = await completeCodingTest(testId, activeUserId);
-      setTestActionMsg({
-        type: "success",
-        text: `🎉 Test finalized! Evaluated Score: ${res.score ?? 0}/${res.max_score ?? 0} pts • Total XP: ${res.xp ?? 0} XP.`,
-      });
-      await loadCodingTests();
-      await loadLeaderboardData();
-    } catch (err) {
-      setTestActionMsg({ type: "error", text: "Error: " + err.message });
-    } finally {
-      setCompletingTestId(null);
     }
   };
 
@@ -3341,7 +3328,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
           {/* ========================================================= */}
           {/* 5. COMPETITIONS */}
           {/* ========================================================= */}
-          {activeTab === "competitions" && (
+          {PREVIEW_TABS_ENABLED && activeTab === "competitions" && (
             <div className="card">
               <h3 style={{ fontSize: 18, fontWeight: 700, marginBottom: 16 }}>
                 College Hackathons & Competitions
@@ -4182,7 +4169,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
           {/* ========================================================= */}
           {/* 7. AI MENTOR */}
           {/* ========================================================= */}
-          {activeTab === "ai_mentor" && (
+          {PREVIEW_TABS_ENABLED && activeTab === "ai_mentor" && (
             <div className="card" style={{ maxWidth: 700, margin: "0 auto", textAlign: "center", padding: "48px 32px" }}>
               <div
                 style={{
@@ -4230,9 +4217,9 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
           {/* ========================================================= */}
           {/* 8. TEACHER WORKSPACE (teachers only) */}
           {/* ========================================================= */}
-          {isTeacher && activeTab === "students" && (
-            <StudentRoster currentUser={currentUser} onUserProvisioned={loadUsers} />
-          )}
+          {isTeacher && activeTab === "students" && <StudentRoster />}
+
+          {isTeacher && activeTab === "users" && <UserManagement currentUser={currentUser} />}
 
           {isTeacher && activeTab === "teacher_workspace" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>

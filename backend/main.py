@@ -133,6 +133,7 @@ from app.schemas import (
     TestCasePublic,
     TestCaseResponse,
     UserCreate,
+    UserManagementEntry,
     UserProvisionResponse,
     UserResponse,
 )
@@ -672,12 +673,17 @@ def create_user(
     current_user: User = Depends(require_teacher),
 ):
     """
-    Teacher/admin account provisioning. The account is created WITHOUT a password and can only
-    be activated with the returned one-time invite code (shown once). Only admins may create
-    admin accounts.
+    Account provisioning.
+
+    POLICY: only admins may create teacher or admin accounts. Teachers may provision students.
+    The account is created WITHOUT a password and can only be activated with the returned
+    one-time invite code (shown once).
     """
-    if user.role == "admin" and current_user.role != "admin":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only an admin can create admin accounts.")
+    if user.role in ("teacher", "admin") and current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only an admin can create teacher or admin accounts.",
+        )
 
     email = _normalize_email(user.email)
     existing_user = db.query(User).filter(func.lower(User.email) == email).first()
@@ -722,8 +728,11 @@ def reissue_user_invite(
     target = db.query(User).filter(User.id == user_id).first()
     if not target:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
-    if target.role == "admin" and current_user.role != "admin":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only an admin can invite admin accounts.")
+    if target.role != "student" and current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only an admin can invite teacher or admin accounts.",
+        )
     if target.password_hash:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -779,6 +788,62 @@ def issue_user_reset_code(
         target_role=target.role,
     )
     return _provision_response(target, code)
+
+
+def _account_status(u: User) -> str:
+    """active | invited | invite_expired | not_invited (derived from password/invite columns)."""
+    if u.password_hash:
+        return "active"
+    if not u.invite_token_hash:
+        return "not_invited"
+    if u.invite_expires_at and u.invite_expires_at < datetime.utcnow():
+        return "invite_expired"
+    return "invited"
+
+
+@app.get("/users/management", response_model=List[UserManagementEntry], tags=["Users"])
+def list_users_for_management(
+    role: Optional[str] = Query(None, pattern="^(student|teacher|admin)$"),
+    status_filter: Optional[str] = Query(None, alias="status", pattern="^(active|invited|invite_expired|not_invited)$"),
+    search: Optional[str] = Query(None, max_length=100),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(200, ge=1, le=500),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_teacher),
+):
+    """
+    Users & Invites directory with activation status. Admins see every account; teachers only
+    see (and manage) students. Never returns password hashes or invite codes.
+    """
+    query = db.query(User)
+    if current_user.role != "admin":
+        if role in ("teacher", "admin"):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only an admin can list teacher or admin accounts.")
+        query = query.filter(User.role == "student")
+    elif role:
+        query = query.filter(User.role == role)
+    if search and search.strip():
+        like = f"%{search.strip()}%"
+        query = query.filter((User.name.ilike(like)) | (User.email.ilike(like)))
+    rows = query.order_by(User.id.asc()).all()
+    entries = []
+    for u in rows:
+        st = _account_status(u)
+        if status_filter and st != status_filter:
+            continue
+        entries.append(
+            UserManagementEntry(
+                id=u.id,
+                name=u.name,
+                email=u.email,
+                role=u.role,
+                created_at=u.created_at,
+                status=st,
+                invite_expires_at=u.invite_expires_at if st in ("invited", "invite_expired") else None,
+                reset_pending=bool(u.password_hash and u.invite_token_hash),
+            )
+        )
+    return entries[skip : skip + limit]
 
 
 @app.get("/users", response_model=List[UserResponse], tags=["Users"])

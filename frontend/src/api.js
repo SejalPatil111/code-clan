@@ -118,6 +118,12 @@ export function fetchUsers(role = null) {
   return request(withQuery("/users", { role }), { errorMessage: "Failed to fetch users" });
 }
 
+export function fetchManagedUsers({ role, status, search } = {}) {
+  return request(withQuery("/users/management", { role, status, search }), {
+    errorMessage: "Failed to load users",
+  });
+}
+
 export function createUser({ name, email, role = "student" }) {
   return request("/users", {
     method: "POST",

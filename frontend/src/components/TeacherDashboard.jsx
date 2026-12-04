@@ -16,6 +16,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { fetchTeacherOverview } from "../api";
+import { PREVIEW_TABS_ENABLED } from "../featureFlags";
 import { StatCard, ToolCard, SectionCard, StatusBadge, EmptyState } from "./ui";
 import { formatDate } from "./format";
 import "./dashboard.css";
@@ -178,20 +179,31 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
             onClick={() => onNavigate("leaderboard")}
           />
           <ToolCard
-            icon={Trophy}
-            title="Competitions"
-            description="Department hackathons & contests"
-            color="#dc2626"
-            onClick={() => onNavigate("competitions")}
+            icon={Users}
+            title="Users & Invites"
+            description="Invite people, track activation, issue reset codes"
+            color="#0ea5e9"
+            onClick={() => onNavigate("users")}
           />
-          <ToolCard
-            icon={Sparkles}
-            title="AI Teaching Assistant"
-            description="Auto-generate problems & test cases"
-            color="#8b5cf6"
-            badge="Coming soon"
-            onClick={() => onNavigate("ai_mentor")}
-          />
+          {PREVIEW_TABS_ENABLED && (
+            <>
+              <ToolCard
+                icon={Trophy}
+                title="Competitions"
+                description="Department hackathons & contests"
+                color="#dc2626"
+                onClick={() => onNavigate("competitions")}
+              />
+              <ToolCard
+                icon={Sparkles}
+                title="AI Teaching Assistant"
+                description="Auto-generate problems & test cases"
+                color="#8b5cf6"
+                badge="Coming soon"
+                onClick={() => onNavigate("ai_mentor")}
+              />
+            </>
+          )}
         </div>
       </SectionCard>
 

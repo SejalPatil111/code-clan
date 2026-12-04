@@ -112,7 +112,7 @@ export default function LoginPage({ onAuthenticated }) {
                 <li>• Practice coding workspace</li>
                 <li>• Assigned coursework</li>
                 <li>• Timed coding tests</li>
-                <li>• Leaderboard &amp; AI mentor</li>
+                <li>• Leaderboard</li>
               </ul>
             </div>
           </div>

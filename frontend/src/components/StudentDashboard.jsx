@@ -15,6 +15,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { fetchStudentOverview } from "../api";
+import { PREVIEW_TABS_ENABLED } from "../featureFlags";
 import { StatCard, ToolCard, SectionCard, StatusBadge, AssignmentStatusBadge, EmptyState } from "./ui";
 import { formatDate } from "./format";
 import "./dashboard.css";
@@ -290,21 +291,25 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
             color="#10b981"
             onClick={() => onNavigate("submissions")}
           />
-          <ToolCard
-            icon={Trophy}
-            title="Competitions"
-            description="Join hackathons & coding contests"
-            color="#dc2626"
-            onClick={() => onNavigate("competitions")}
-          />
-          <ToolCard
-            icon={Sparkles}
-            title="AI Mentor"
-            description="Hints & error explanations"
-            color="#8b5cf6"
-            badge="Coming soon"
-            onClick={() => onNavigate("ai_mentor")}
-          />
+          {PREVIEW_TABS_ENABLED && (
+            <>
+              <ToolCard
+                icon={Trophy}
+                title="Competitions"
+                description="Join hackathons & coding contests"
+                color="#dc2626"
+                onClick={() => onNavigate("competitions")}
+              />
+              <ToolCard
+                icon={Sparkles}
+                title="AI Mentor"
+                description="Hints & error explanations"
+                color="#8b5cf6"
+                badge="Coming soon"
+                onClick={() => onNavigate("ai_mentor")}
+              />
+            </>
+          )}
         </div>
       </SectionCard>
     </div>

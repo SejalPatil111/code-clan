@@ -106,8 +106,8 @@ def test_uppercase_users_path_is_not_an_alternate_creation_route(client, world):
     assert _user("evil2@example.edu") is None
 
 
-def test_teacher_provisions_teacher_then_invite_activation_flow(client, world):
-    h = auth(world["ids"]["teacher"])
+def test_admin_provisions_teacher_then_invite_activation_flow(client, world):
+    h = auth(world["ids"]["admin"])
     r = client.post("/users", json={"name": "Colleague", "email": "colleague@example.edu", "role": "teacher"}, headers=h)
     assert r.status_code == 201, r.text
     body = r.json()
@@ -150,10 +150,16 @@ def test_expired_invite_rejected(client, world):
     assert _reg(client, email="late@example.edu", invite_code=code).status_code == 403
 
 
-def test_only_admin_can_create_admin(client, world):
-    payload = {"name": "Root Two", "email": "root2@example.edu", "role": "admin"}
-    assert client.post("/users", json=payload, headers=auth(world["ids"]["teacher"])).status_code == 403
-    assert client.post("/users", json=payload, headers=auth(world["ids"]["admin"])).status_code == 201
+def test_only_admin_can_create_admin_or_teacher(client, world):
+    t = auth(world["ids"]["teacher"])
+    a = auth(world["ids"]["admin"])
+    admin_payload = {"name": "Root Two", "email": "root2@example.edu", "role": "admin"}
+    teacher_payload = {"name": "Colleague Two", "email": "colleague2@example.edu", "role": "teacher"}
+    assert client.post("/users", json=admin_payload, headers=t).status_code == 403
+    assert client.post("/users", json=teacher_payload, headers=t).status_code == 403  # policy: admin-only
+    assert _user("colleague2@example.edu") is None
+    assert client.post("/users", json=admin_payload, headers=a).status_code == 201
+    assert client.post("/users", json=teacher_payload, headers=a).status_code == 201
 
 
 def test_duplicate_email_provisioning_is_case_insensitive(client, world):
@@ -162,8 +168,11 @@ def test_duplicate_email_provisioning_is_case_insensitive(client, world):
     assert r.status_code == 400
 
 
-def test_reissue_invite_for_preseeded_account_by_teacher(client, world):
-    h = auth(world["ids"]["teacher"])
+def test_admin_reissues_invite_for_preseeded_teacher(client, world):
+    h = auth(world["ids"]["admin"])
+    # Policy: teachers cannot invite/re-invite teacher or admin accounts.
+    denied = client.post(f"/users/{world['ids']['seeded_teacher']}/invite", headers=auth(world["ids"]["teacher"]))
+    assert denied.status_code == 403
     r = client.post(f"/users/{world['ids']['seeded_teacher']}/invite", headers=h)
     assert r.status_code == 200
     code = r.json()["invite_code"]

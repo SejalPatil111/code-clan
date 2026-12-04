@@ -52,6 +52,14 @@ class ResetPasswordRequest(BaseModel):
     new_password: str = Field(..., min_length=1, max_length=128)
 
 
+class UserManagementEntry(UserResponse):
+    """Row of the Users & Invites directory (no secrets)."""
+
+    status: str  # active | invited | invite_expired | not_invited
+    invite_expires_at: Optional[datetime] = None
+    reset_pending: bool = False
+
+
 class UserProvisionResponse(UserResponse):
     """Returned once when a teacher/admin provisions or re-invites an account."""
 

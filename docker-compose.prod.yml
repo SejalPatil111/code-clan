@@ -140,8 +140,11 @@ services:
       DATABASE_URL: mysql+pymysql://${MYSQL_USER:-codeclan_user}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE:-codeclan}?charset=utf8mb4
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
       GRADER_INTERNAL_TOKEN: ${GRADER_INTERNAL_TOKEN:?Set GRADER_INTERNAL_TOKEN in .env (>=32 random chars, different from SECRET_KEY)}
-      TOKEN_TTL_SECONDS: ${TOKEN_TTL_SECONDS:-86400}
+      TOKEN_TTL_SECONDS: ${TOKEN_TTL_SECONDS:-28800}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+      # Backend is reachable only through the nginx frontend (which overwrites X-Forwarded-For),
+      # so the client IP used by rate limiting/audit logs is taken from that header.
+      TRUST_PROXY_HEADERS: "true"
       SQL_ECHO: "false"
       DB_CONNECT_RETRIES: ${DB_CONNECT_RETRIES:-15}
       DB_CONNECT_DELAY_SECONDS: ${DB_CONNECT_DELAY_SECONDS:-3}
@@ -166,23 +169,56 @@ services:
       grader:
         condition: service_healthy
 
+  # Production frontend: static React build served by unprivileged nginx (no Vite dev server).
+  # nginx proxies /api/ to the backend, so the browser talks to a single origin.
   frontend:
     build:
       context: ./frontend
+      dockerfile: Dockerfile.prod
+      args:
+        VITE_API_BASE_URL: /api
+        VITE_ENABLE_PREVIEW_TABS: ${VITE_ENABLE_PREVIEW_TABS:-false}
     restart: always
-    environment:
-      API_PROXY_TARGET: http://backend:8000
-      VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api}
     ports:
-      - "127.0.0.1:${FRONTEND_PORT:-5173}:5173"
+      - "127.0.0.1:${FRONTEND_PORT:-5173}:8080"
     networks:
       - frontend_net
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
+
+  # Optional HTTPS front door:  docker compose -f docker-compose.prod.yml --profile https up -d
+  # Set DOMAIN (e.g. codeclan.example.edu) and CORS_ORIGINS=https://<DOMAIN> in .env.
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["https"]
+    restart: always
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - frontend_net
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - frontend
 
 networks:
   frontend_net:
@@ -196,3 +232,5 @@ networks:
 
 volumes:
   mysql_data:
+  caddy_data:
+  caddy_config:
