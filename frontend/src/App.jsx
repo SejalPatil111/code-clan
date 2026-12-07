@@ -27,6 +27,8 @@ import {
   ArrowLeft,
   Save,
   UserCog,
+  Pencil,
+  Trash2,
 } from "lucide-react";
 
 import {
@@ -34,6 +36,7 @@ import {
   fetchProblems,
   fetchProblemById,
   createProblem,
+  deleteProblem,
   fetchSubmissions,
   fetchGroupedSubmissionsByStudent,
   fetchGroupedSubmissionsByProblem,
@@ -42,18 +45,22 @@ import {
   runSampleCases,
   fetchAssignments,
   createAssignment,
+  deleteAssignment,
   fetchPracticals,
   createPractical,
+  deletePractical,
   bulkAssignPracticals,
   startPractical,
   submitPractical,
   evaluateStudentPractical,
   fetchCodingTests,
   createCodingTest,
+  deleteCodingTest,
   completeCodingTest,
   fetchLeaderboard,
   fetchExecutionSecurityStatus,
   fetchEnvironments,
+  logProctoringEvent,
 } from "./api";
 import TeacherDashboard from "./components/TeacherDashboard";
 import StudentDashboard from "./components/StudentDashboard";
@@ -61,6 +68,8 @@ import StudentRoster from "./components/StudentRoster";
 import AccountSecurityModal from "./components/AccountSecurityModal";
 import UserManagement from "./components/UserManagement";
 import AiMentor from "./components/AiMentor";
+import ActivityEditModal from "./components/ActivityEditModal";
+import ProctoringSummaryModal from "./components/ProctoringSummaryModal";
 import CodingWorkspace from "./components/CodingWorkspace";
 import {
   getCleanStarterTemplate,
@@ -322,6 +331,9 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
   const [isTestRunningSamples, setIsTestRunningSamples] = useState(false);
   const [isTestEvaluating, setIsTestEvaluating] = useState(false);
   const [tabSwitchAlert, setTabSwitchAlert] = useState(false);
+  const [editingActivity, setEditingActivity] = useState(null); // { kind, item }
+  const [proctoringModal, setProctoringModal] = useState(null); // { testId, testTitle }
+  const [manageFeedback, setManageFeedback] = useState(null); // { type: 'success'|'error', text }
   const [securityStatus, setSecurityStatus] = useState(null);
 
   const loadUsers = async () => {
@@ -1282,7 +1294,10 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
       });
     }, 1000);
 
-    // 2. Anti-cheat Tab Switching & Blur listener
+    // 2. Anti-cheat Tab Switching, Focus Loss & Copy/Paste audit listeners (Phase 7)
+    const activeTestId = activeTestSession.test.id;
+    const allowCopyPaste = Boolean(activeTestSession.test.allow_copy_paste);
+
     const handleVisibilityChange = () => {
       if (document.hidden) {
         setActiveTestSession((prev) => {
@@ -1291,6 +1306,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
           return { ...prev, violationWarnings: newWarnings };
         });
         setTabSwitchAlert(true);
+        logProctoringEvent(activeTestId, "tab_switch", "Browser tab hidden").catch(() => {});
       }
     };
 
@@ -1301,6 +1317,25 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
         return { ...prev, violationWarnings: newWarnings };
       });
       setTabSwitchAlert(true);
+      logProctoringEvent(activeTestId, "window_blur", "Window focus lost").catch(() => {});
+    };
+
+    const handleCopy = () => {
+      if (!allowCopyPaste) {
+        logProctoringEvent(activeTestId, "copy_attempt", "Copy attempted while restricted").catch(() => {});
+      }
+    };
+
+    const handlePaste = () => {
+      if (!allowCopyPaste) {
+        logProctoringEvent(activeTestId, "paste_attempt", "Paste attempted while restricted").catch(() => {});
+      }
+    };
+
+    const handleCut = () => {
+      if (!allowCopyPaste) {
+        logProctoringEvent(activeTestId, "cut_attempt", "Cut attempted while restricted").catch(() => {});
+      }
     };
 
     // 3. Shortcut keys & context menu lock
@@ -1324,6 +1359,9 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
     window.addEventListener("blur", handleWindowBlur);
     window.addEventListener("keydown", handleKeyDown);
     document.addEventListener("contextmenu", handleContextMenu);
+    document.addEventListener("copy", handleCopy);
+    document.addEventListener("paste", handlePaste);
+    document.addEventListener("cut", handleCut);
 
     return () => {
       clearInterval(timerInterval);
@@ -1331,6 +1369,9 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
       window.removeEventListener("blur", handleWindowBlur);
       window.removeEventListener("keydown", handleKeyDown);
       document.removeEventListener("contextmenu", handleContextMenu);
+      document.removeEventListener("copy", handleCopy);
+      document.removeEventListener("paste", handlePaste);
+      document.removeEventListener("cut", handleCut);
     };
   }, [activeTestSession?.status]);
 
@@ -6165,6 +6206,27 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                         </div>
                       </div>
 
+                      {manageFeedback && (
+                        <div
+                          className="card"
+                          style={{
+                            padding: "10px 14px",
+                            background: manageFeedback.type === "error" ? "#fef2f2" : "#f0fdf4",
+                            border: `1px solid ${manageFeedback.type === "error" ? "#fecaca" : "#86efac"}`,
+                            color: manageFeedback.type === "error" ? "#991b1b" : "#166534",
+                            fontSize: 13,
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                          }}
+                        >
+                          <span>{manageFeedback.text}</span>
+                          <button type="button" className="btn btn-outline btn-sm" onClick={() => setManageFeedback(null)}>
+                            Dismiss
+                          </button>
+                        </div>
+                      )}
+
                       {totalMatched === 0 && (
                         <div className="card" style={{ textAlign: "center", padding: "36px 20px", color: "var(--text-muted)" }}>
                           No matching activities found for <strong>"{manageSearchQuery.trim()}"</strong>. Try clearing the search or adjusting filters.
@@ -6191,6 +6253,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                                     <th>Problems Included</th>
                                     <th>Submissions Count</th>
                                     <th>Created Date</th>
+                                    <th>Actions</th>
                                   </tr>
                                 </thead>
                                 <tbody>
@@ -6207,6 +6270,41 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                                         <span className="badge badge-easy">{t.completed_count} Submissions</span>
                                       </td>
                                       <td>{new Date(t.created_at).toLocaleDateString()}</td>
+                                      <td>
+                                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                                          <button
+                                            type="button"
+                                            className="btn btn-outline btn-sm"
+                                            onClick={() => setEditingActivity({ kind: "coding_test", item: t })}
+                                          >
+                                            <Pencil size={12} /> Edit
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="btn btn-outline btn-sm"
+                                            onClick={() => setProctoringModal({ testId: t.id, testTitle: t.title })}
+                                          >
+                                            <ShieldAlert size={12} /> Logs
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="btn btn-outline btn-sm"
+                                            style={{ color: "#b91c1c" }}
+                                            onClick={async () => {
+                                              if (!window.confirm(`Delete coding test "${t.title}"? Existing student attempts and scores will be preserved.`)) return;
+                                              try {
+                                                const res = await deleteCodingTest(t.id);
+                                                setManageFeedback({ type: "success", text: res.message || "Coding test deleted." });
+                                                await loadCodingTests();
+                                              } catch (err) {
+                                                setManageFeedback({ type: "error", text: err.message });
+                                              }
+                                            }}
+                                          >
+                                            <Trash2 size={12} /> Delete
+                                          </button>
+                                        </div>
+                                      </td>
                                     </tr>
                                   ))}
                                 </tbody>
@@ -6235,6 +6333,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                                     <th>Assigned Problems</th>
                                     <th>Students Enrolled</th>
                                     <th>Date Created</th>
+                                    <th>Actions</th>
                                   </tr>
                                 </thead>
                                 <tbody>
@@ -6252,6 +6351,34 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                                         </span>
                                       </td>
                                       <td>{new Date(a.created_at).toLocaleDateString()}</td>
+                                      <td>
+                                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                                          <button
+                                            type="button"
+                                            className="btn btn-outline btn-sm"
+                                            onClick={() => setEditingActivity({ kind: "assignment", item: a })}
+                                          >
+                                            <Pencil size={12} /> Edit
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="btn btn-outline btn-sm"
+                                            style={{ color: "#b91c1c" }}
+                                            onClick={async () => {
+                                              if (!window.confirm(`Delete assignment "${a.title}"? Existing student submissions will be preserved.`)) return;
+                                              try {
+                                                const res = await deleteAssignment(a.id);
+                                                setManageFeedback({ type: "success", text: res.message || "Assignment deleted." });
+                                                await loadAssignments();
+                                              } catch (err) {
+                                                setManageFeedback({ type: "error", text: err.message });
+                                              }
+                                            }}
+                                          >
+                                            <Trash2 size={12} /> Delete
+                                          </button>
+                                        </div>
+                                      </td>
                                     </tr>
                                   ))}
                                 </tbody>
@@ -6313,18 +6440,43 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                                         <span className="badge badge-hard">{pr.pending_count} Pending</span>
                                       </td>
                                       <td>
-                                        <button
-                                          type="button"
-                                          className="btn btn-outline"
-                                          style={{ padding: "3px 10px", fontSize: 11 }}
-                                          onClick={() => {
-                                            setSelectedPracticalForStudents(pr);
-                                            setTeacherTab("create_assignment");
-                                            setCourseworkSubTab("track_practicals");
-                                          }}
-                                        >
-                                          View Students
-                                        </button>
+                                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                                          <button
+                                            type="button"
+                                            className="btn btn-outline btn-sm"
+                                            onClick={() => {
+                                              setSelectedPracticalForStudents(pr);
+                                              setTeacherTab("create_assignment");
+                                              setCourseworkSubTab("track_practicals");
+                                            }}
+                                          >
+                                            View Students
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="btn btn-outline btn-sm"
+                                            onClick={() => setEditingActivity({ kind: "practical", item: pr })}
+                                          >
+                                            <Pencil size={12} /> Edit
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="btn btn-outline btn-sm"
+                                            style={{ color: "#b91c1c" }}
+                                            onClick={async () => {
+                                              if (!window.confirm(`Delete Practical ${pr.practical_number}: "${pr.title}"? Existing student grades and records will be preserved.`)) return;
+                                              try {
+                                                const res = await deletePractical(pr.id);
+                                                setManageFeedback({ type: "success", text: res.message || "Practical deleted." });
+                                                await loadPracticals();
+                                              } catch (err) {
+                                                setManageFeedback({ type: "error", text: err.message });
+                                              }
+                                            }}
+                                          >
+                                            <Trash2 size={12} /> Delete
+                                          </button>
+                                        </div>
                                       </td>
                                     </tr>
                                   ))}
@@ -6354,6 +6506,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                                     <th>Difficulty</th>
                                     <th>Topic</th>
                                     <th>Created By</th>
+                                    <th>Actions</th>
                                   </tr>
                                 </thead>
                                 <tbody>
@@ -6368,6 +6521,34 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                                       </td>
                                       <td>{p.topic}</td>
                                       <td>User #{p.created_by}</td>
+                                      <td>
+                                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                                          <button
+                                            type="button"
+                                            className="btn btn-outline btn-sm"
+                                            onClick={() => setEditingActivity({ kind: "problem", item: p })}
+                                          >
+                                            <Pencil size={12} /> Edit
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="btn btn-outline btn-sm"
+                                            style={{ color: "#b91c1c" }}
+                                            onClick={async () => {
+                                              if (!window.confirm(`Delete problem "${p.title}" from the active question bank? Existing student submissions will be preserved.`)) return;
+                                              try {
+                                                const res = await deleteProblem(p.id);
+                                                setManageFeedback({ type: "success", text: res.message || "Problem deleted." });
+                                                await loadProblems();
+                                              } catch (err) {
+                                                setManageFeedback({ type: "error", text: err.message });
+                                              }
+                                            }}
+                                          >
+                                            <Trash2 size={12} /> Delete
+                                          </button>
+                                        </div>
+                                      </td>
                                     </tr>
                                   ))}
                                 </tbody>
@@ -6380,6 +6561,31 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                   );
                 })()}
             </div>
+          )}
+
+          {editingActivity && (
+            <ActivityEditModal
+              kind={editingActivity.kind}
+              item={editingActivity.item}
+              allProblems={problems}
+              allStudents={students}
+              onClose={() => setEditingActivity(null)}
+              onSaved={async () => {
+                setManageFeedback({ type: "success", text: "Changes saved successfully." });
+                if (editingActivity.kind === "problem") await loadProblems();
+                if (editingActivity.kind === "assignment") await loadAssignments();
+                if (editingActivity.kind === "coding_test") await loadCodingTests();
+                if (editingActivity.kind === "practical") await loadPracticals();
+              }}
+            />
+          )}
+
+          {proctoringModal && (
+            <ProctoringSummaryModal
+              testId={proctoringModal.testId}
+              testTitle={proctoringModal.testTitle}
+              onClose={() => setProctoringModal(null)}
+            />
           )}
         </main>
       </div>

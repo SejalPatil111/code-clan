@@ -1,12 +1,36 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Search, RefreshCw, UserPlus, KeyRound, Copy, Check, X, ShieldCheck } from "lucide-react";
-import { createUser, fetchManagedUsers, issueUserResetCode, reissueUserInvite } from "../api";
+import {
+  Search,
+  RefreshCw,
+  UserPlus,
+  KeyRound,
+  Copy,
+  Check,
+  X,
+  ShieldCheck,
+  ArrowUpCircle,
+  ArrowDownCircle,
+  UserX,
+  UserCheck,
+  Mail,
+} from "lucide-react";
+import {
+  changeUserRole,
+  createUser,
+  deactivateUser,
+  fetchAdminUsers,
+  fetchManagedUsers,
+  issueUserResetCode,
+  reactivateUser,
+  reissueUserInvite,
+} from "../api";
 import { EmptyState } from "./ui";
 import { formatDate } from "./format";
 import "./dashboard.css";
 
 const STATUS_META = {
   active: { label: "Active", cls: "badge badge-easy" },
+  deactivated: { label: "Deactivated", cls: "badge badge-hard" },
   invited: { label: "Invited", cls: "badge badge-medium" },
   invite_expired: { label: "Invite expired", cls: "badge badge-hard" },
   not_invited: { label: "No invite", cls: "badge badge-hard" },
@@ -15,14 +39,18 @@ const STATUS_META = {
 const ROLE_LABEL = { student: "Student", teacher: "Teacher", admin: "Admin" };
 
 /**
- * Users & Invites: account directory with activation status, invitations and password-reset codes.
- * Policy (enforced by the API too): admins manage every role; teachers manage students only.
+ * Users & Invites / Admin User Management:
+ * - Admins: full user management (view all users, search name/email/role, filter role/status,
+ *   promote student -> teacher, demote teacher -> student, deactivate & reactivate accounts,
+ *   provision accounts & issue invites/reset codes).
+ * - Teachers: manage students (invite students & issue student password-reset codes).
  */
 export default function UserManagement({ currentUser }) {
   const isAdmin = currentUser.role === "admin";
   const [users, setUsers] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [notice, setNotice] = useState(null);
 
   const [query, setQuery] = useState("");
   const [roleFilter, setRoleFilter] = useState("");
@@ -32,24 +60,48 @@ export default function UserManagement({ currentUser }) {
   const [form, setForm] = useState({ name: "", email: "", role: "student" });
   const [isCreating, setIsCreating] = useState(false);
 
-  const [issued, setIssued] = useState(null); // { kind, email, role, code, expiresAt }
+  const [issued, setIssued] = useState(null); // { kind, email, role, code, expiresAt, emailSent, emailStatus, emailMessage }
   const [copied, setCopied] = useState(false);
   const [busyId, setBusyId] = useState(null);
 
-  const fetchData = useCallback(
-    () =>
-      fetchManagedUsers({ role: roleFilter, status: statusFilter })
-        .then((rows) => {
-          setUsers(rows);
-          setError(null);
-        })
-        .catch((err) => setError(err.message))
-        .finally(() => setIsLoading(false)),
-    [roleFilter, statusFilter]
-  );
+  const fetchData = useCallback(async () => {
+    try {
+      if (isAdmin) {
+        const [adminRes, mgmtRows] = await Promise.all([
+          fetchAdminUsers({ role: roleFilter, limit: 200 }),
+          fetchManagedUsers({ role: roleFilter }),
+        ]);
+        const mgmtById = new Map(mgmtRows.map((m) => [m.id, m]));
+        const merged = (adminRes.items || []).map((u) => {
+          const m = mgmtById.get(u.id);
+          return {
+            ...u,
+            status: u.account_status,
+            invite_expires_at: m?.invite_expires_at || null,
+            reset_pending: Boolean(m?.reset_pending),
+          };
+        });
+        setUsers(merged);
+      } else {
+        const rows = await fetchManagedUsers({ role: roleFilter, status: statusFilter });
+        setUsers(rows.map((r) => ({ ...r, is_active: true })));
+      }
+      setError(null);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setIsLoading(false);
+    }
+  }, [isAdmin, roleFilter, statusFilter]);
 
   useEffect(() => {
-    fetchData();
+    let active = true;
+    Promise.resolve().then(() => {
+      if (active) fetchData();
+    });
+    return () => {
+      active = false;
+    };
   }, [fetchData]);
 
   const load = useCallback(() => {
@@ -59,11 +111,19 @@ export default function UserManagement({ currentUser }) {
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return users.filter((u) => !q || u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q));
-  }, [users, query]);
+    return users.filter((u) => {
+      if (statusFilter && u.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        u.name.toLowerCase().includes(q) ||
+        u.email.toLowerCase().includes(q) ||
+        u.role.toLowerCase().includes(q)
+      );
+    });
+  }, [users, query, statusFilter]);
 
   const counts = useMemo(() => {
-    const c = { active: 0, invited: 0, invite_expired: 0, not_invited: 0 };
+    const c = { active: 0, deactivated: 0, invited: 0, invite_expired: 0, not_invited: 0 };
     users.forEach((u) => {
       c[u.status] = (c[u.status] || 0) + 1;
     });
@@ -71,13 +131,23 @@ export default function UserManagement({ currentUser }) {
   }, [users]);
 
   const showCode = (kind, res) => {
-    setIssued({ kind, email: res.email, role: res.role, code: res.invite_code, expiresAt: res.invite_expires_at });
+    setIssued({
+      kind,
+      email: res.email,
+      role: res.role,
+      code: res.invite_code,
+      expiresAt: res.invite_expires_at,
+      emailSent: Boolean(res.email_sent),
+      emailStatus: res.email_status || "not_configured",
+      emailMessage: res.email_message || "",
+    });
     setCopied(false);
   };
 
   const handleCreate = async (e) => {
     e.preventDefault();
     setError(null);
+    setNotice(null);
     setIsCreating(true);
     try {
       const res = await createUser({ name: form.name.trim(), email: form.email.trim(), role: form.role });
@@ -94,10 +164,59 @@ export default function UserManagement({ currentUser }) {
 
   const runAction = async (user, kind) => {
     setError(null);
+    setNotice(null);
     setBusyId(user.id);
     try {
       const res = kind === "reset" ? await issueUserResetCode(user.id) : await reissueUserInvite(user.id);
       showCode(kind === "reset" ? "reset" : "invite", res);
+      load();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRoleChange = async (user, newRole) => {
+    const verb = newRole === "teacher" ? "Promote" : "Demote";
+    if (
+      !window.confirm(
+        `${verb} ${user.name} (${user.email}) to ${ROLE_LABEL[newRole]}? Their existing sessions will be signed out.`
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    setBusyId(user.id);
+    try {
+      await changeUserRole(user.id, newRole);
+      setNotice(`${user.name} is now a ${ROLE_LABEL[newRole]}.`);
+      load();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleActive = async (user) => {
+    const deactivating = user.is_active !== false;
+    const msg = deactivating
+      ? `Deactivate ${user.name} (${user.email})? They will be logged out immediately and unable to log in, while all academic records remain preserved.`
+      : `Reactivate ${user.name} (${user.email}) so they can log in again?`;
+    if (!window.confirm(msg)) return;
+    setError(null);
+    setNotice(null);
+    setBusyId(user.id);
+    try {
+      if (deactivating) {
+        await deactivateUser(user.id);
+        setNotice(`${user.name} has been deactivated.`);
+      } else {
+        await reactivateUser(user.id);
+        setNotice(`${user.name} has been reactivated.`);
+      }
       load();
     } catch (err) {
       setError(err.message);
@@ -118,12 +237,15 @@ export default function UserManagement({ currentUser }) {
     <div className="card">
       <div className="section-head" style={{ flexWrap: "wrap" }}>
         <div>
-          <h3 style={{ fontSize: 18 }}>Users &amp; Invites ({users.length})</h3>
+          <h3 style={{ fontSize: 18 }}>
+            {isAdmin ? "Admin User Management" : "Users & Invites"} ({users.length})
+          </h3>
           <p style={{ color: "var(--text-muted)", fontSize: 13 }}>
             {isAdmin
-              ? "Manage students, teachers and admins. Teacher and admin accounts can only be created here by an admin."
-              : "Invite students and issue password-reset codes. Teacher accounts are created by an admin."}
+              ? "Manage all registered users, promote/demote roles, deactivate or reactivate accounts, and send invitations."
+              : "Invite students and issue password-reset codes. Teacher accounts are managed by an admin."}
             {" "}
+            {counts.deactivated > 0 && `${counts.deactivated} deactivated. `}
             {counts.invited + counts.invite_expired + counts.not_invited > 0 &&
               `${counts.invited} invited, ${counts.invite_expired} expired, ${counts.not_invited} without invite.`}
           </p>
@@ -133,8 +255,8 @@ export default function UserManagement({ currentUser }) {
             <Search size={14} style={{ position: "absolute", left: 10, top: 11, color: "var(--text-muted)" }} />
             <input
               className="form-input"
-              style={{ paddingLeft: 30, width: 200 }}
-              placeholder="Search name or email"
+              style={{ paddingLeft: 30, width: 220 }}
+              placeholder="Search name, email or role"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -150,6 +272,7 @@ export default function UserManagement({ currentUser }) {
           <select className="form-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
             <option value="">All statuses</option>
             <option value="active">Active</option>
+            {isAdmin && <option value="deactivated">Deactivated</option>}
             <option value="invited">Invited</option>
             <option value="invite_expired">Invite expired</option>
             <option value="not_invited">No invite</option>
@@ -181,10 +304,10 @@ export default function UserManagement({ currentUser }) {
             border: "1px solid var(--border)",
           }}
         >
-          <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 4 }}>Create account &amp; generate invitation</div>
+          <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 4 }}>Create account &amp; send invitation</div>
           <p style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 12 }}>
-            The account has no password until the person opens <strong>Sign Up</strong> and enters their email, a new
-            password and the one-time code.
+            If SMTP email delivery is configured on the backend, the invitation will be emailed automatically. The
+            one-time code is also displayed below as a fallback.
           </p>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 150px auto", gap: 10, alignItems: "end" }}>
             <div>
@@ -235,18 +358,29 @@ export default function UserManagement({ currentUser }) {
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
             <div>
-              <div style={{ fontWeight: 700, fontSize: 14 }}>
-                {issued.kind === "invite" ? "One-time invitation code" : "One-time password-reset code"} ({ROLE_LABEL[issued.role] || issued.role})
+              <div style={{ fontWeight: 700, fontSize: 14, display: "flex", alignItems: "center", gap: 8 }}>
+                <span>
+                  {issued.kind === "invite" ? "One-time invitation code" : "One-time password-reset code"} ({ROLE_LABEL[issued.role] || issued.role})
+                </span>
+                <span
+                  className={issued.emailSent ? "badge badge-easy" : "badge badge-medium"}
+                  style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+                >
+                  <Mail size={11} />
+                  {issued.emailSent
+                    ? "Email sent"
+                    : issued.emailStatus === "failed"
+                    ? "Email failed (manual fallback)"
+                    : "SMTP not configured (manual fallback)"}
+                </span>
               </div>
               <div style={{ fontSize: 13, marginTop: 2 }}>
                 For <strong>{issued.email}</strong> — shown once only.
                 {issued.expiresAt ? ` Expires ${formatDate(issued.expiresAt, true)}.` : ""}
               </div>
-              <div style={{ fontSize: 12, marginTop: 4, color: "#166534" }}>
-                {issued.kind === "invite"
-                  ? "Share privately. They open Sign Up with this email, a new password and this code."
-                  : "Share privately. They open the Reset Password tab on the login page with this email, this code and a new password."}
-              </div>
+              {issued.emailMessage && (
+                <div style={{ fontSize: 12, marginTop: 4, color: "#166534" }}>{issued.emailMessage}</div>
+              )}
             </div>
             <button type="button" className="btn btn-outline btn-sm" onClick={() => setIssued(null)} aria-label="Dismiss">
               <X size={14} />
@@ -275,6 +409,22 @@ export default function UserManagement({ currentUser }) {
         </div>
       )}
 
+      {notice && (
+        <div
+          style={{
+            padding: "10px 14px",
+            marginBottom: 14,
+            borderRadius: 8,
+            background: "#eff6ff",
+            border: "1px solid #bfdbfe",
+            color: "#1e40af",
+            fontSize: 13,
+          }}
+        >
+          {notice}
+        </div>
+      )}
+
       {error && <div className="auth-error">{error}</div>}
 
       {visible.length === 0 ? (
@@ -287,7 +437,7 @@ export default function UserManagement({ currentUser }) {
                 <th>User</th>
                 <th>Role</th>
                 <th>Status</th>
-                <th>Invite expires</th>
+                {isAdmin && <th>Submissions</th>}
                 <th>Created</th>
                 <th>Actions</th>
               </tr>
@@ -295,11 +445,15 @@ export default function UserManagement({ currentUser }) {
             <tbody>
               {visible.map((u) => {
                 const meta = STATUS_META[u.status] || STATUS_META.not_invited;
+                const isSelf = u.id === currentUser.id;
+                const isDeactivated = u.is_active === false || u.status === "deactivated";
                 const activated = u.status === "active";
                 return (
-                  <tr key={u.id}>
+                  <tr key={u.id} style={{ opacity: isDeactivated ? 0.72 : 1 }}>
                     <td>
-                      <div style={{ fontWeight: 600 }}>{u.name}</div>
+                      <div style={{ fontWeight: 600 }}>
+                        {u.name} {isSelf && <span style={{ fontSize: 11, color: "var(--text-muted)" }}>(You)</span>}
+                      </div>
                       <div style={{ fontSize: 12, color: "var(--text-muted)" }}>{u.email}</div>
                     </td>
                     <td>
@@ -309,34 +463,76 @@ export default function UserManagement({ currentUser }) {
                     </td>
                     <td>
                       <span className={meta.cls}>{meta.label}</span>
-                      {u.reset_pending && (
+                      {u.reset_pending && !isDeactivated && (
                         <span className="badge badge-medium" style={{ marginLeft: 6 }}>Reset pending</span>
                       )}
                     </td>
-                    <td style={{ fontSize: 12 }}>{u.invite_expires_at ? formatDate(u.invite_expires_at, true) : "—"}</td>
+                    {isAdmin && <td style={{ fontSize: 13 }}>{u.submission_count ?? 0}</td>}
                     <td style={{ fontSize: 12 }}>{u.created_at ? formatDate(u.created_at) : "—"}</td>
                     <td>
-                      {activated ? (
-                        <button
-                          type="button"
-                          className="btn btn-outline btn-sm"
-                          onClick={() => runAction(u, "reset")}
-                          disabled={busyId === u.id}
-                          title="Generate a one-time password-reset code"
-                        >
-                          <KeyRound size={13} /> {busyId === u.id ? "..." : "Reset code"}
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn btn-outline btn-sm"
-                          onClick={() => runAction(u, "invite")}
-                          disabled={busyId === u.id}
-                          title="Generate a new one-time invitation code"
-                        >
-                          <UserPlus size={13} /> {busyId === u.id ? "..." : u.status === "invited" ? "New invite" : "Re-issue invite"}
-                        </button>
-                      )}
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        {!isDeactivated && (
+                          activated ? (
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              onClick={() => runAction(u, "reset")}
+                              disabled={busyId === u.id}
+                              title="Send / generate a one-time password-reset code"
+                            >
+                              <KeyRound size={13} /> Reset
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              onClick={() => runAction(u, "invite")}
+                              disabled={busyId === u.id}
+                              title="Send / generate a new invitation code"
+                            >
+                              <UserPlus size={13} /> Invite
+                            </button>
+                          )
+                        )}
+
+                        {isAdmin && !isSelf && u.role === "student" && !isDeactivated && (
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={() => handleRoleChange(u, "teacher")}
+                            disabled={busyId === u.id}
+                            title="Promote student to teacher"
+                          >
+                            <ArrowUpCircle size={13} /> Promote
+                          </button>
+                        )}
+
+                        {isAdmin && !isSelf && u.role === "teacher" && !isDeactivated && (
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={() => handleRoleChange(u, "student")}
+                            disabled={busyId === u.id}
+                            title="Demote teacher to student"
+                          >
+                            <ArrowDownCircle size={13} /> Demote
+                          </button>
+                        )}
+
+                        {isAdmin && !isSelf && (
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            style={{ color: isDeactivated ? "#15803d" : "#b91c1c" }}
+                            onClick={() => handleToggleActive(u)}
+                            disabled={busyId === u.id}
+                            title={isDeactivated ? "Reactivate account" : "Deactivate account"}
+                          >
+                            {isDeactivated ? <UserCheck size={13} /> : <UserX size={13} />}
+                            {isDeactivated ? " Reactivate" : " Deactivate"}
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );

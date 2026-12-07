@@ -11,7 +11,9 @@ Code Clan provides students with:
 - Programming assignments
 - Coding tests
 - Automated code execution & grading (`Python 3.11`, `C`, `C++17`, `Java`, `JavaScript`)
-- Competitions and hackathons
+- AI Mentor powered by Google Gemini Flash API
+- Admin User Management & SMTP email invitations/resets
+- Coding Test Proctoring audit trail
 - Performance analytics
 - AI-assisted learning
 
@@ -323,7 +325,8 @@ Full architecture and security details are documented in [docs/CODE_EXECUTION_DE
 | Submissions history & teacher code/testcase review | Implemented |
 | Leaderboard & deterministic XP | Implemented (derived from evaluated test cases) |
 | Code execution & automated grading (Python, C, C++, Java, JS) | Implemented & verified |
-| Competitions | UI placeholder (static row; DB tables exist, no API) |
+| AI Mentor | Implemented via Google Gemini Flash API (`backend/app/routers/ai_mentor.py`) |
+| Operations & Security | See [`docs/OPERATIONS_AND_SECURITY.md`](docs/OPERATIONS_AND_SECURITY.md) for Gemini, SMTP, Redis, Backups, and gVisor production setup |
 | AI Mentor / AI Teaching Assistant | UI placeholder ("Under Integration") |
 
 ## Operator tooling: first admin and teacher invites

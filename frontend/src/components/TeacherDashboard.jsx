@@ -13,9 +13,11 @@ import {
   History,
   RefreshCw,
   ShieldCheck,
+  ShieldAlert,
 } from "lucide-react";
-import { fetchTeacherOverview } from "../api";
+import { fetchTeacherOverview, fetchTeacherProctoringOverview } from "../api";
 import { StatCard, ToolCard, SectionCard, StatusBadge, EmptyState } from "./ui";
+import ProctoringSummaryModal from "./ProctoringSummaryModal";
 import { formatDate } from "./format";
 import "./dashboard.css";
 
@@ -23,15 +25,21 @@ const DIFFICULTY_COLORS = { Easy: "#10b981", Medium: "#f59e0b", Hard: "#ef4444" 
 
 export default function TeacherDashboard({ currentUser, usersList, onNavigate }) {
   const [overview, setOverview] = useState(null);
+  const [proctoringOverview, setProctoringOverview] = useState([]);
+  const [proctoringModal, setProctoringModal] = useState(null);
   const [error, setError] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
 
   // Async fetch: state updates happen in promise callbacks (effect-safe).
   const fetchData = useCallback(
     () =>
-      fetchTeacherOverview()
-        .then((data) => {
+      Promise.all([
+        fetchTeacherOverview(),
+        fetchTeacherProctoringOverview().catch(() => []),
+      ])
+        .then(([data, proctorRows]) => {
           setOverview(data);
+          setProctoringOverview(proctorRows || []);
           setError(null);
         })
         .catch((err) => setError(err.message))
@@ -296,8 +304,50 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
               </div>
             )}
           </SectionCard>
+          {/* CODING TEST PROCTORING AUDIT TRAIL */}
+          <SectionCard
+            title={
+              <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <ShieldAlert size={16} color="#d97706" /> Coding Test Proctoring Audit Trail
+              </span>
+            }
+          >
+            {proctoringOverview.length === 0 ? (
+              <EmptyState>No proctoring events logged yet.</EmptyState>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {proctoringOverview.slice(0, 5).map((row) => (
+                  <div className="list-row" key={row.coding_test_id}>
+                    <div>
+                      <div className="title">{row.coding_test_title}</div>
+                      <div className="meta">
+                        {row.flagged_students} student{row.flagged_students === 1 ? "" : "s"} · {row.total_events} event{row.total_events === 1 ? "" : "s"}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      onClick={() =>
+                        setProctoringModal({ testId: row.coding_test_id, testTitle: row.coding_test_title })
+                      }
+                    >
+                      Inspect
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </SectionCard>
         </div>
       </div>
+
+      {proctoringModal && (
+        <ProctoringSummaryModal
+          testId={proctoringModal.testId}
+          testTitle={proctoringModal.testTitle}
+          onClose={() => setProctoringModal(null)}
+        />
+      )}
     </div>
   );
 }

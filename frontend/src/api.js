@@ -1,60 +1,83 @@
 // Defaults to "/api", which the Vite dev server proxies to FastAPI (see vite.config.js).
 // VITE_* variables are embedded in browser code: never put secrets in them.
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "/api";
-const TOKEN_KEY = "codeclan_token";
+const LEGACY_TOKEN_KEY = "codeclan_token";
 const USER_KEY = "codeclan_user";
+const CSRF_COOKIE_NAME = "codeclan_csrf";
+const UNSAFE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+function readCookie(name) {
+  const prefix = `${name}=`;
+  const parts = (document.cookie || "").split(";");
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      return decodeURIComponent(trimmed.slice(prefix.length));
+    }
+  }
+  return "";
+}
 
 // =========================================================
-// SESSION HELPERS
+// SESSION HELPERS (HttpOnly cookie holds the token; never in localStorage)
 // =========================================================
 
 export function getStoredSession() {
-  const token = localStorage.getItem(TOKEN_KEY);
-  const userRaw = localStorage.getItem(USER_KEY);
-  if (!token || !userRaw) return null;
+  // Remove any legacy token left in localStorage from before HttpOnly cookies.
+  localStorage.removeItem(LEGACY_TOKEN_KEY);
+  const userRaw = sessionStorage.getItem(USER_KEY);
+  if (!userRaw) return null;
   try {
-    return { token, user: JSON.parse(userRaw) };
+    return { user: JSON.parse(userRaw) };
   } catch {
     return null;
   }
 }
 
-export function storeSession(token, user) {
-  localStorage.setItem(TOKEN_KEY, token);
-  localStorage.setItem(USER_KEY, JSON.stringify(user));
+export function storeSession(_token, user) {
+  localStorage.removeItem(LEGACY_TOKEN_KEY);
+  localStorage.removeItem(USER_KEY);
+  if (user) {
+    sessionStorage.setItem(USER_KEY, JSON.stringify(user));
+  }
 }
 
 export function clearSession() {
-  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(LEGACY_TOKEN_KEY);
   localStorage.removeItem(USER_KEY);
+  sessionStorage.removeItem(USER_KEY);
 }
 
-// Called when the API rejects the token (expired / invalid) so the UI can log out.
+// Called when the API rejects the session (expired / revoked / deactivated).
 let unauthorizedHandler = null;
 export function setUnauthorizedHandler(fn) {
   unauthorizedHandler = fn;
 }
 
-async function request(path, { method = "GET", body, errorMessage = "Request failed" } = {}) {
+async function request(path, { method = "GET", body, errorMessage = "Request failed", suppressAuthRedirect = false } = {}) {
   const headers = {};
-  const token = localStorage.getItem(TOKEN_KEY);
-  if (token) headers["Authorization"] = `Bearer ${token}`;
   if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (UNSAFE_METHODS.has(method.toUpperCase())) {
+    const csrf = readCookie(CSRF_COOKIE_NAME);
+    if (csrf) headers["X-CSRF-Token"] = csrf;
+  }
 
   const res = await fetch(`${API_BASE}${path}`, {
     method,
     headers,
+    credentials: "same-origin",
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
 
   if (!res.ok) {
     const errorData = await res.json().catch(() => ({}));
-    if (res.status === 401 && token && unauthorizedHandler) unauthorizedHandler();
+    if (res.status === 401 && !suppressAuthRedirect && unauthorizedHandler) unauthorizedHandler();
     const detail = Array.isArray(errorData.detail)
       ? errorData.detail.map((d) => d.msg).join(", ")
       : errorData.detail;
     throw new Error(detail || errorMessage);
   }
+  if (res.status === 204) return null;
   return res.json();
 }
 
@@ -84,7 +107,15 @@ export function register({ name, email, password, role, invite_code }) {
 }
 
 export function fetchMe() {
-  return request("/auth/me", { errorMessage: "Session expired" });
+  return request("/auth/me", { errorMessage: "Session expired", suppressAuthRedirect: true });
+}
+
+export function logoutSession() {
+  return request("/auth/logout", {
+    method: "POST",
+    errorMessage: "Failed to sign out",
+    suppressAuthRedirect: true,
+  });
 }
 
 export function changePassword(currentPassword, newPassword) {
@@ -387,4 +418,149 @@ export function fetchExecutionSecurityStatus() {
 
 export function fetchExecutionMetrics() {
   return request("/execution/metrics", { errorMessage: "Failed to load execution metrics" });
+}
+
+// =========================================================
+// PHASE 2: TEACHER CRUD (EDIT & SOFT-DELETE)
+// =========================================================
+
+export function updateProblem(problemId, payload) {
+  return request(`/problems/${problemId}`, { method: "PATCH", body: payload, errorMessage: "Failed to update problem" });
+}
+
+export function deleteProblem(problemId) {
+  return request(`/problems/${problemId}`, { method: "DELETE", errorMessage: "Failed to delete problem" });
+}
+
+export function updateAssignment(assignmentId, payload) {
+  return request(`/assignments/${assignmentId}`, { method: "PATCH", body: payload, errorMessage: "Failed to update assignment" });
+}
+
+export function deleteAssignment(assignmentId) {
+  return request(`/assignments/${assignmentId}`, { method: "DELETE", errorMessage: "Failed to delete assignment" });
+}
+
+export function updateCodingTest(testId, payload) {
+  return request(`/coding-tests/${testId}`, { method: "PATCH", body: payload, errorMessage: "Failed to update coding test" });
+}
+
+export function deleteCodingTest(testId) {
+  return request(`/coding-tests/${testId}`, { method: "DELETE", errorMessage: "Failed to delete coding test" });
+}
+
+export function updatePractical(practicalId, payload) {
+  return request(`/practicals/${practicalId}`, { method: "PATCH", body: payload, errorMessage: "Failed to update practical" });
+}
+
+export function deletePractical(practicalId) {
+  return request(`/practicals/${practicalId}`, { method: "DELETE", errorMessage: "Failed to delete practical" });
+}
+
+// =========================================================
+// PHASE 4: ADMIN USER MANAGEMENT
+// =========================================================
+
+export function fetchAdminUsers({ search = "", role = "", status = "", skip = 0, limit = 100 } = {}) {
+  return request(withQuery("/admin/users", { search, role, status, skip, limit }), {
+    errorMessage: "Failed to load admin user list",
+  });
+}
+
+export function changeUserRole(userId, role) {
+  return request(`/admin/users/${userId}/role`, {
+    method: "PATCH",
+    body: { role },
+    errorMessage: "Failed to update user role",
+  });
+}
+
+export function deactivateUser(userId) {
+  return request(`/admin/users/${userId}/deactivate`, {
+    method: "POST",
+    errorMessage: "Failed to deactivate user",
+  });
+}
+
+export function reactivateUser(userId) {
+  return request(`/admin/users/${userId}/reactivate`, {
+    method: "POST",
+    errorMessage: "Failed to reactivate user",
+  });
+}
+
+// =========================================================
+// PHASE 6: AI MENTOR (GEMINI FLASH)
+// =========================================================
+
+export function fetchMentorStatus() {
+  return request("/ai-mentor/status", { errorMessage: "Failed to load AI Mentor status" });
+}
+
+export function fetchMentorConversations() {
+  return request("/ai-mentor/conversations", { errorMessage: "Failed to load conversations" });
+}
+
+export function createMentorConversation(title = null) {
+  return request("/ai-mentor/conversations", {
+    method: "POST",
+    body: { title },
+    errorMessage: "Failed to start conversation",
+  });
+}
+
+export function fetchMentorConversation(conversationId) {
+  return request(`/ai-mentor/conversations/${conversationId}`, {
+    errorMessage: "Failed to load conversation",
+  });
+}
+
+export function sendMentorMessage(conversationId, payload) {
+  return request(`/ai-mentor/conversations/${conversationId}/messages`, {
+    method: "POST",
+    body: payload,
+    errorMessage: "Failed to get AI Mentor response",
+  });
+}
+
+export function clearMentorConversation(conversationId) {
+  return request(`/ai-mentor/conversations/${conversationId}/clear`, {
+    method: "POST",
+    errorMessage: "Failed to clear conversation",
+  });
+}
+
+export function deleteMentorConversation(conversationId) {
+  return request(`/ai-mentor/conversations/${conversationId}`, {
+    method: "DELETE",
+    errorMessage: "Failed to delete conversation",
+  });
+}
+
+// =========================================================
+// PHASE 7: CODING TEST PROCTORING
+// =========================================================
+
+export function logProctoringEvent(testId, eventType, detail = null) {
+  return request(`/coding-tests/${testId}/proctoring/events`, {
+    method: "POST",
+    body: {
+      event_type: eventType,
+      detail,
+      client_time: new Date().toISOString(),
+    },
+    errorMessage: "Failed to log proctoring event",
+    suppressAuthRedirect: true,
+  });
+}
+
+export function fetchTestProctoringSummary(testId) {
+  return request(`/coding-tests/${testId}/proctoring/summary`, {
+    errorMessage: "Failed to load proctoring summary",
+  });
+}
+
+export function fetchTeacherProctoringOverview() {
+  return request("/teacher/proctoring/overview", {
+    errorMessage: "Failed to load proctoring overview",
+  });
 }
