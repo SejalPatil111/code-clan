@@ -77,6 +77,10 @@ def world(client):
     """Fresh, deterministic dataset for every test."""
     from app.database import Base, engine
 
+    # Clear cookies on the session-scoped TestClient so HttpOnly session cookies
+    # set by login/register in one test never leak into subsequent unauthenticated tests.
+    client.cookies.clear()
+
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
 
