@@ -163,10 +163,22 @@ def do_restore(path: Path, target_url: str | None, assume_yes: bool) -> None:
         if input("Type the database name to continue: ").strip() != url.database:
             raise BackupError("Restore cancelled.")
     cmd, env = _cmd_and_env("mysql", url, ["--default-character-set=utf8mb4", url.database])
-    with gzip.open(path, "rb") as src:
-        proc = subprocess.run(cmd, stdin=src, stderr=subprocess.PIPE, env=env)
-    if proc.returncode != 0:
-        raise BackupError(f"mysql restore failed (exit {proc.returncode}): {proc.stderr.decode('utf-8', 'replace')[:500]}")
+    # NOTE: stream through Python - passing the GzipFile as stdin would hand mysql the RAW file descriptor.
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as proc:
+        try:
+            with gzip.open(path, "rb") as src:
+                shutil.copyfileobj(src, proc.stdin)
+        except BrokenPipeError:
+            pass  # mysql exited early; its stderr explains why
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+        err = proc.stderr.read().decode("utf-8", "replace")
+        rc = proc.wait()
+    if rc != 0:
+        raise BackupError(f"mysql restore failed (exit {rc}): {err[:500]}")
 
 
 def main(argv: list[str] | None = None) -> int:

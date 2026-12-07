@@ -1,4 +1,4 @@
-# =============================================================================
+﻿# =============================================================================
 # CodeClan Production Deployment Compose (Linux Host with gVisor `runsc`)
 #
 # Key Production Hardening Differences from docker-compose.yml:
@@ -177,7 +177,6 @@ services:
       dockerfile: Dockerfile.prod
       args:
         VITE_API_BASE_URL: /api
-        VITE_ENABLE_PREVIEW_TABS: ${VITE_ENABLE_PREVIEW_TABS:-false}
     restart: always
     ports:
       - "127.0.0.1:${FRONTEND_PORT:-5173}:8080"

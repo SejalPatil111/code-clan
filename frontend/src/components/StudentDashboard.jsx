@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+﻿import { useCallback, useEffect, useState } from "react";
 import {
   Zap,
   Award,
@@ -7,7 +7,6 @@ import {
   CheckCircle2,
   BookOpen,
   FileCode2,
-  Trophy,
   Sparkles,
   History,
   Play,
@@ -15,7 +14,6 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { fetchStudentOverview } from "../api";
-import { PREVIEW_TABS_ENABLED } from "../featureFlags";
 import { StatCard, ToolCard, SectionCard, StatusBadge, AssignmentStatusBadge, EmptyState } from "./ui";
 import { formatDate } from "./format";
 import "./dashboard.css";
@@ -57,7 +55,7 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
       {/* HERO */}
       <div className="dash-hero student">
         <div>
-          <h2>Hi {firstName}, ready to code? 🚀</h2>
+          <h2>Hi {firstName}, ready to code? ðŸš€</h2>
           <p>
             {o && o.pending_tests.length > 0
               ? `You have ${o.pending_tests.length} coding test${o.pending_tests.length > 1 ? "s" : ""} waiting. Each one is worth +10 XP.`
@@ -73,7 +71,7 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
           </div>
         </div>
         <div className="hero-metric">
-          <div className="big">{o ? `${o.xp} XP` : "—"}</div>
+          <div className="big">{o ? `${o.xp} XP` : "â€”"}</div>
           <div className="small">{o && o.rank ? `Rank #${o.rank} of ${o.total_ranked}` : "Unranked"}</div>
         </div>
       </div>
@@ -85,14 +83,14 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
         <StatCard
           icon={Zap}
           label="Total XP"
-          value={o ? o.xp : "…"}
+          value={o ? o.xp : "â€¦"}
           hint="+10 XP per completed test"
           color="#8b5cf6"
         />
         <StatCard
           icon={Award}
           label="Leaderboard Rank"
-          value={o && o.rank ? `#${o.rank}` : "—"}
+          value={o && o.rank ? `#${o.rank}` : "â€”"}
           hint={o ? `out of ${o.total_ranked} students` : ""}
           color="#2563eb"
           onClick={() => onNavigate("leaderboard")}
@@ -100,7 +98,7 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
         <StatCard
           icon={Clock}
           label="Tests Completed"
-          value={o ? `${o.tests_completed}/${o.tests_available}` : "…"}
+          value={o ? `${o.tests_completed}/${o.tests_available}` : "â€¦"}
           hint="Official timed tests"
           color="#f59e0b"
           onClick={() => onNavigate("coding_tests")}
@@ -108,7 +106,7 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
         <StatCard
           icon={Target}
           label="Problems Attempted"
-          value={o ? `${o.problems_attempted}/${o.total_problems}` : "…"}
+          value={o ? `${o.problems_attempted}/${o.total_problems}` : "â€¦"}
           hint="Unique problems you've submitted"
           color="#0ea5e9"
           onClick={() => onNavigate("practice")}
@@ -116,7 +114,7 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
         <StatCard
           icon={CheckCircle2}
           label="Submissions"
-          value={o ? o.total_submissions : "…"}
+          value={o ? o.total_submissions : "â€¦"}
           hint={o ? `${acceptance}% accepted` : ""}
           color="#10b981"
           onClick={() => onNavigate("submissions")}
@@ -144,14 +142,14 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
               </div>
             </div>
             {!o || o.pending_tests.length === 0 ? (
-              <EmptyState>{isLoading ? "Loading…" : "🎉 You're all caught up! No pending tests."}</EmptyState>
+              <EmptyState>{isLoading ? "Loadingâ€¦" : "ðŸŽ‰ You're all caught up! No pending tests."}</EmptyState>
             ) : (
               o.pending_tests.map((t) => (
                 <div className="list-row" key={t.id}>
                   <div>
                     <div className="title">{t.title}</div>
                     <div className="meta">
-                      {t.duration} mins · {t.problems.length} questions · by {t.creator_name}
+                      {t.duration} mins Â· {t.problems.length} questions Â· by {t.creator_name}
                     </div>
                   </div>
                   <button className="btn btn-primary btn-sm" onClick={() => onNavigate("coding_tests")}>
@@ -173,7 +171,7 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
           >
             {!o || o.recent_submissions.length === 0 ? (
               <EmptyState>
-                {isLoading ? "Loading…" : "No submissions yet. Head to Practice to write your first solution!"}
+                {isLoading ? "Loadingâ€¦" : "No submissions yet. Head to Practice to write your first solution!"}
               </EmptyState>
             ) : (
               <div className="table-container">
@@ -218,7 +216,7 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
           }
         >
           {!o || o.upcoming_deadlines.length === 0 ? (
-            <EmptyState>{isLoading ? "Loading…" : "No assignments assigned by your teachers yet."}</EmptyState>
+            <EmptyState>{isLoading ? "Loadingâ€¦" : "No assignments assigned by your teachers yet."}</EmptyState>
           ) : (
             <div className="table-container">
               <table className="clan-table">
@@ -235,7 +233,7 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
                       <td>
                         <div style={{ fontWeight: 600, color: "var(--text-main)" }}>{a.title}</div>
                         <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
-                          {a.progress_text || `${a.submitted_problems_count || 0} of ${a.problems?.length || 0} problems submitted`} · {a.creator_name}
+                          {a.progress_text || `${a.submitted_problems_count || 0} of ${a.problems?.length || 0} problems submitted`} Â· {a.creator_name}
                         </div>
                       </td>
                       <td style={{ whiteSpace: "nowrap", fontSize: 12, color: "var(--text-muted)" }}>
@@ -291,25 +289,13 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
             color="#10b981"
             onClick={() => onNavigate("submissions")}
           />
-          {PREVIEW_TABS_ENABLED && (
-            <>
-              <ToolCard
-                icon={Trophy}
-                title="Competitions"
-                description="Join hackathons & coding contests"
-                color="#dc2626"
-                onClick={() => onNavigate("competitions")}
-              />
-              <ToolCard
-                icon={Sparkles}
-                title="AI Mentor"
-                description="Hints & error explanations"
-                color="#8b5cf6"
-                badge="Coming soon"
-                onClick={() => onNavigate("ai_mentor")}
-              />
-            </>
-          )}
+          <ToolCard
+              icon={Sparkles}
+              title="AI Mentor"
+              description="Hints & error explanations"
+              color="#8b5cf6"
+                            onClick={() => onNavigate("ai_mentor")}
+          />
         </div>
       </SectionCard>
     </div>

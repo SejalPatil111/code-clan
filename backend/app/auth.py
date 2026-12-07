@@ -132,6 +132,13 @@ def get_current_user(
     # (Tokens minted before this feature carry no "tv" claim and count as version 0.)
     if int(payload.get("tv", 0)) != int(user.token_version or 0):
         raise unauthorized
+    # Deactivated accounts are cut off immediately, even if a token is still within its lifetime.
+    if getattr(user, "is_active", True) is False:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="This account has been deactivated. Contact an administrator.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     return user
 
 

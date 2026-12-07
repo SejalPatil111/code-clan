@@ -180,6 +180,10 @@ async def _add_security_headers(request: Request, call_next):
         response.headers.setdefault(k, v)
     return response
 
+from app.routers import admin_users as _admin_users_router
+
+app.include_router(_admin_users_router.router)
+
 # Rate limiting state for /submissions/run-samples (per user_id, sliding 60s window)
 SAMPLE_RUN_RATE_LIMIT = int(os.getenv("SAMPLE_RUN_RATE_LIMIT_PER_MIN", "15"))
 _sample_run_timestamps: dict[int, list[float]] = defaultdict(list)
@@ -433,6 +437,13 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
 
     login_pair_lock.success(pair_key)
     login_email_lock.success(email)
+    if user.is_active is False:
+        # Only reachable with the correct password, so this does not help enumerate accounts.
+        audit("login_denied_deactivated", ip=ip, target_id=user.id, outcome="denied")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account has been deactivated. Contact an administrator.",
+        )
     audit("login_success", ip=ip, actor_id=user.id, actor_role=user.role)
     return AuthResponse(access_token=create_access_token(user), user=user)
 
@@ -499,6 +510,7 @@ def reset_password(payload: ResetPasswordRequest, request: Request, db: Session 
     user = db.query(User).filter(func.lower(User.email) == email).first()
     valid = bool(
         user
+        and user.is_active is not False
         and user.password_hash
         and user.invite_token_hash
         and not (user.invite_expires_at and user.invite_expires_at < datetime.utcnow())
@@ -1306,8 +1318,6 @@ def _submission_to_response(
             if prac_obj
             else f"Practical #{prac_id}"
         )
-    elif s.submission_type == "competition" and s.competition_id:
-        ctx_label = f"Competition #{s.competition_id}"
     else:
         ctx_label = "Practice"
 
@@ -1337,7 +1347,6 @@ def _submission_to_response(
         submission_type=s.submission_type,
         assignment_id=s.assignment_id,
         coding_test_id=s.coding_test_id,
-        competition_id=s.competition_id,
         practical_id=prac_id,
         context_label=ctx_label,
         problem_title=p_title,
@@ -1560,9 +1569,6 @@ def _validate_submission_context(
             if not assigned:
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This practical is not assigned to you.")
 
-    elif sub.submission_type == "competition" and not actor_is_staff:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Competition submissions are not available.")
-
 
 @app.post("/submissions", response_model=SubmissionResponse, status_code=status.HTTP_201_CREATED, tags=["Submissions"])
 def create_submission(
@@ -1606,7 +1612,6 @@ def create_submission(
         [
             1 if sub.assignment_id is not None else 0,
             1 if sub.coding_test_id is not None else 0,
-            1 if sub.competition_id is not None else 0,
             1 if sub.practical_id is not None else 0,
         ]
     )
@@ -1615,7 +1620,7 @@ def create_submission(
         if context_count > 0:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Practice submissions must not have assignment, coding test, practical, or competition context IDs.",
+                detail="Practice submissions must not have assignment, coding test, or practical context IDs.",
             )
     elif sub.submission_type == "assignment":
         if sub.assignment_id is None or context_count != 1:
@@ -1628,12 +1633,6 @@ def create_submission(
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Coding test submission requires a coding_test_id and no other context IDs.",
-            )
-    elif sub.submission_type == "competition":
-        if sub.competition_id is None or context_count != 1:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Competition submission requires a competition_id and no other context IDs.",
             )
     elif sub.submission_type == "practical":
         if sub.practical_id is None or context_count != 1:
@@ -1660,7 +1659,6 @@ def create_submission(
         submission_type=sub.submission_type,
         assignment_id=sub.assignment_id,
         coding_test_id=sub.coding_test_id,
-        competition_id=sub.competition_id,
         practical_id=sub.practical_id,
     )
     db.add(new_sub)
@@ -1970,7 +1968,7 @@ def list_grouped_submissions_by_problem(
     )
     subs = query.order_by(desc(Submission.submitted_at), desc(Submission.id)).all()
 
-    # Group by (problem_id, submission_type, assignment_id, coding_test_id, practical_id, competition_id)
+    # Group by (problem_id, submission_type, assignment_id, coding_test_id, practical_id)
     groups: Dict[tuple, List[Submission]] = defaultdict(list)
     for s in subs:
         prac_id = getattr(s, "practical_id", None)
@@ -1980,13 +1978,12 @@ def list_grouped_submissions_by_problem(
             s.assignment_id,
             s.coding_test_id,
             prac_id,
-            s.competition_id,
         )
         groups[key].append(s)
 
     result: List[StudentGroupedProblemSubmission] = []
     for key, attempts in groups.items():
-        pid, stype, aid, ctid, prac_id, comp_id = key
+        pid, stype, aid, ctid, prac_id = key
         latest = attempts[0]
         p_title = latest.problem.title if latest.problem else f"Problem #{pid}"
         max_sc = get_submission_max_score(latest, db, problem=latest.problem)
@@ -2012,12 +2009,10 @@ def list_grouped_submissions_by_problem(
                 if prac_obj
                 else f"Practical #{prac_id}"
             )
-        elif stype == "competition" and comp_id:
-            ctx_label = f"Competition #{comp_id}"
         else:
             ctx_label = "Practice"
 
-        g_key = f"{pid}:{stype}:{aid or 0}:{ctid or 0}:{prac_id or 0}:{comp_id or 0}"
+        g_key = f"{pid}:{stype}:{aid or 0}:{ctid or 0}:{prac_id or 0}"
         result.append(
             StudentGroupedProblemSubmission(
                 group_key=g_key,
@@ -2028,7 +2023,6 @@ def list_grouped_submissions_by_problem(
                 assignment_id=aid,
                 coding_test_id=ctid,
                 practical_id=prac_id,
-                competition_id=comp_id,
                 total_attempts=len(attempts),
                 latest_submission_id=latest.id,
                 latest_verdict=latest.status,

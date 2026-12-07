@@ -171,9 +171,10 @@ def test_student_cannot_submit_as_another_user(client, world, no_grading):
     assert r.status_code == 403
 
 
-def test_competition_submissions_not_accepted_from_students(client, world, no_grading):
+def test_competition_submissions_no_longer_exist(client, world, no_grading):
+    # Competitions were removed entirely: the type is rejected by schema validation.
     r = _submit(client, world["ids"]["alice"], problem_id=world["practice_id"], submission_type="competition", competition_id=1)
-    assert r.status_code == 400
+    assert r.status_code == 422
 
 
 def test_submission_rate_limit(client, world, no_grading, monkeypatch):

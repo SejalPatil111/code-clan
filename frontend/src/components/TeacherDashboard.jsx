@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+﻿import { useCallback, useEffect, useState } from "react";
 import {
   Users,
   FileCode2,
@@ -8,7 +8,6 @@ import {
   PieChart,
   PlusCircle,
   Award,
-  Trophy,
   Sparkles,
   ClipboardList,
   History,
@@ -16,7 +15,6 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { fetchTeacherOverview } from "../api";
-import { PREVIEW_TABS_ENABLED } from "../featureFlags";
 import { StatCard, ToolCard, SectionCard, StatusBadge, EmptyState } from "./ui";
 import { formatDate } from "./format";
 import "./dashboard.css";
@@ -60,7 +58,7 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
       {/* HERO */}
       <div className="dash-hero teacher">
         <div>
-          <h2>Welcome back, {firstName} 👋</h2>
+          <h2>Welcome back, {firstName} ðŸ‘‹</h2>
           <p>Your teaching command center: build content, run assessments, and track every student.</p>
           <div className="hero-actions" style={{ marginTop: 16 }}>
             <button className="btn btn-hero" onClick={() => onNavigate("teacher_workspace", "create_problem")}>
@@ -75,7 +73,7 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
           </div>
         </div>
         <div className="hero-metric">
-          <div className="big">{o ? `${o.test_completion_rate}%` : "—"}</div>
+          <div className="big">{o ? `${o.test_completion_rate}%` : "â€”"}</div>
           <div className="small">Class test completion</div>
         </div>
       </div>
@@ -87,7 +85,7 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
         <StatCard
           icon={Users}
           label="Enrolled Students"
-          value={o ? o.total_students : "…"}
+          value={o ? o.total_students : "â€¦"}
           hint="Click to open the student roster"
           color="#2563eb"
           onClick={() => onNavigate("students")}
@@ -95,7 +93,7 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
         <StatCard
           icon={FileCode2}
           label="Question Bank"
-          value={o ? o.total_problems : "…"}
+          value={o ? o.total_problems : "â€¦"}
           hint={o ? `${o.my_problems} created by you` : ""}
           color="#8b5cf6"
           onClick={() => onNavigate("teacher_workspace", "manage")}
@@ -103,7 +101,7 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
         <StatCard
           icon={BookOpen}
           label="Assignments"
-          value={o ? o.total_assignments : "…"}
+          value={o ? o.total_assignments : "â€¦"}
           hint={o ? `${o.my_assignments} created by you` : ""}
           color="#0ea5e9"
           onClick={() => onNavigate("teacher_workspace", "manage")}
@@ -111,7 +109,7 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
         <StatCard
           icon={Clock}
           label="Coding Tests"
-          value={o ? o.total_coding_tests : "…"}
+          value={o ? o.total_coding_tests : "â€¦"}
           hint={o ? `${o.my_coding_tests} created by you` : ""}
           color="#f59e0b"
           onClick={() => onNavigate("teacher_workspace", "manage")}
@@ -119,7 +117,7 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
         <StatCard
           icon={Activity}
           label="Submissions (7 days)"
-          value={o ? o.submissions_last_7_days : "…"}
+          value={o ? o.submissions_last_7_days : "â€¦"}
           hint={o ? `${o.total_submissions} all-time` : ""}
           color="#10b981"
           onClick={() => onNavigate("submissions")}
@@ -185,25 +183,13 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
             color="#0ea5e9"
             onClick={() => onNavigate("users")}
           />
-          {PREVIEW_TABS_ENABLED && (
-            <>
-              <ToolCard
-                icon={Trophy}
-                title="Competitions"
-                description="Department hackathons & contests"
-                color="#dc2626"
-                onClick={() => onNavigate("competitions")}
-              />
-              <ToolCard
-                icon={Sparkles}
-                title="AI Teaching Assistant"
-                description="Auto-generate problems & test cases"
-                color="#8b5cf6"
-                badge="Coming soon"
-                onClick={() => onNavigate("ai_mentor")}
-              />
-            </>
-          )}
+          <ToolCard
+              icon={Sparkles}
+              title="AI Assistant"
+              description="Explain concepts, debug code, get hints"
+              color="#8b5cf6"
+                            onClick={() => onNavigate("ai_mentor")}
+          />
         </div>
       </SectionCard>
 
@@ -218,7 +204,7 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
           }
         >
           {!o || o.recent_submissions.length === 0 ? (
-            <EmptyState>{isLoading ? "Loading…" : "No submissions from students yet."}</EmptyState>
+            <EmptyState>{isLoading ? "Loadingâ€¦" : "No submissions from students yet."}</EmptyState>
           ) : (
             <div className="table-container">
               <table className="clan-table">
@@ -260,7 +246,7 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
             }
           >
             {!o || o.top_students.length === 0 ? (
-              <EmptyState>{isLoading ? "Loading…" : "No students enrolled yet."}</EmptyState>
+              <EmptyState>{isLoading ? "Loadingâ€¦" : "No students enrolled yet."}</EmptyState>
             ) : (
               o.top_students.map((s, idx) => (
                 <div className="list-row" key={s.user_id}>
@@ -269,7 +255,7 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
                       #{idx + 1} {s.name}
                     </div>
                     <div className="meta">
-                      {s.tests_completed} tests · {s.total_submissions} submissions
+                      {s.tests_completed} tests Â· {s.total_submissions} submissions
                     </div>
                   </div>
                   <span style={{ fontWeight: 800, color: "var(--primary)" }}>{s.xp} XP</span>
@@ -287,7 +273,7 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
             }
           >
             {!o || totalByDifficulty === 0 ? (
-              <EmptyState>{isLoading ? "Loading…" : "No problems in the bank yet."}</EmptyState>
+              <EmptyState>{isLoading ? "Loadingâ€¦" : "No problems in the bank yet."}</EmptyState>
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                 {Object.entries(o.difficulty_breakdown).map(([level, count]) => (

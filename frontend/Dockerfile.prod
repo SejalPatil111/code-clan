@@ -1,4 +1,4 @@
-# CodeClan frontend - PRODUCTION image.
+﻿# CodeClan frontend - PRODUCTION image.
 # Stage 1 builds the static React bundle; stage 2 serves it with unprivileged nginx, which also
 # reverse-proxies /api/ to the backend and adds security headers (CSP, nosniff, frame denial).
 # No Node/Vite dev server runs in production.
@@ -11,9 +11,7 @@ RUN npm ci --no-audit --no-fund
 COPY . .
 # Same-origin API path served by nginx below. These are build-time, public values (never secrets).
 ARG VITE_API_BASE_URL=/api
-ARG VITE_ENABLE_PREVIEW_TABS=false
-ENV VITE_API_BASE_URL=$VITE_API_BASE_URL \
-    VITE_ENABLE_PREVIEW_TABS=$VITE_ENABLE_PREVIEW_TABS
+ENV VITE_API_BASE_URL=$VITE_API_BASE_URL
 RUN npm run build
 
 

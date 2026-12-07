@@ -1,4 +1,4 @@
-from typing import Optional, List, Dict, Any
+﻿from typing import Optional, List, Dict, Any
 from datetime import datetime
 from pydantic import BaseModel, EmailStr, Field
 
@@ -237,10 +237,9 @@ class SubmissionCreate(BaseModel):
     files: Optional[Dict[str, str]] = None
     entry_point: Optional[str] = Field(None, max_length=120)
     language: str = Field(..., min_length=1, max_length=30)
-    submission_type: str = Field("practice", pattern="^(practice|assignment|coding_test|competition|practical)$")
+    submission_type: str = Field("practice", pattern="^(practice|assignment|coding_test|practical)$")
     assignment_id: Optional[int] = None
     coding_test_id: Optional[int] = None
-    competition_id: Optional[int] = None
     practical_id: Optional[int] = None
 
 
@@ -292,7 +291,6 @@ class SubmissionResponse(BaseModel):
     submission_type: str
     assignment_id: Optional[int] = None
     coding_test_id: Optional[int] = None
-    competition_id: Optional[int] = None
     practical_id: Optional[int] = None
     context_label: Optional[str] = None
     problem_title: Optional[str] = None
@@ -328,7 +326,6 @@ class StudentGroupedProblemSubmission(BaseModel):
     assignment_id: Optional[int] = None
     coding_test_id: Optional[int] = None
     practical_id: Optional[int] = None
-    competition_id: Optional[int] = None
     total_attempts: int = 0
     latest_submission_id: int
     latest_verdict: str

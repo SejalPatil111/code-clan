@@ -6,7 +6,8 @@ from sqlalchemy import (
     DateTime,
     Boolean,
     Float,
-    ForeignKey
+    ForeignKey,
+    Index,
 )
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from sqlalchemy.sql import func
@@ -36,6 +37,10 @@ class User(Base):
     invite_expires_at = Column(DateTime, nullable=True)
     # Incremented to revoke every existing access token for this user (password change/reset, etc.).
     token_version = Column(Integer, nullable=False, default=0, server_default="0")
+    # Admin-managed account state. Deactivated users cannot log in and their tokens stop working;
+    # all their academic records are preserved.
+    is_active = Column(Boolean, nullable=False, default=True, server_default="1")
+    deactivated_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, server_default=func.now())
 
     # Relationships
@@ -59,16 +64,6 @@ class User(Base):
 
     coding_tests = relationship(
         "CodingTestStudent",
-        back_populates="student"
-    )
-
-    competitions_created = relationship(
-        "Competition",
-        back_populates="creator"
-    )
-
-    competitions = relationship(
-        "CompetitionParticipant",
         back_populates="student"
     )
 
@@ -112,6 +107,9 @@ class Problem(Base):
     starter_files = Column(Text, nullable=True)
     entry_point = Column(String(120), nullable=True)
     max_score = Column(Float, nullable=False, default=10.0)
+
+    # Soft delete: archived rows are hidden from normal lists but keep all student history.
+    archived_at = Column(DateTime, nullable=True, index=True)
 
     created_by = Column(
         Integer,
@@ -160,11 +158,6 @@ class Problem(Base):
 
     coding_test_problems = relationship(
         "CodingTestProblem",
-        back_populates="problem"
-    )
-
-    competition_problems = relationship(
-        "CompetitionProblem",
         back_populates="problem"
     )
 
@@ -298,12 +291,6 @@ class Submission(Base):
         nullable=True
     )
 
-    competition_id = Column(
-        Integer,
-        ForeignKey("competitions.id"),
-        nullable=True
-    )
-
     practical_id = Column(
         Integer,
         ForeignKey("academic_practicals.id"),
@@ -334,11 +321,6 @@ class Submission(Base):
 
     coding_test = relationship(
         "CodingTest",
-        back_populates="submissions"
-    )
-
-    competition = relationship(
-        "Competition",
         back_populates="submissions"
     )
 
@@ -453,6 +435,9 @@ class Assignment(Base):
         nullable=False,
         default=True
     )
+
+    # Soft delete: archived rows are hidden from normal lists but keep all student history.
+    archived_at = Column(DateTime, nullable=True, index=True)
 
     created_at = Column(
         DateTime,
@@ -612,6 +597,9 @@ class CodingTest(Base):
         default=False
     )
 
+    # Soft delete: archived rows are hidden from normal lists but keep all student history.
+    archived_at = Column(DateTime, nullable=True, index=True)
+
     created_at = Column(
         DateTime,
         server_default=func.now()
@@ -752,162 +740,6 @@ class CodingTestStudent(Base):
 
 
 # =========================================================
-# COMPETITIONS
-# =========================================================
-
-class Competition(Base):
-    __tablename__ = "competitions"
-
-    id = Column(Integer, primary_key=True, index=True)
-
-    title = Column(
-        String(200),
-        nullable=False
-    )
-
-    description = Column(
-        Text,
-        nullable=True
-    )
-
-    created_by = Column(
-        Integer,
-        ForeignKey("users.id"),
-        nullable=False
-    )
-
-    start_time = Column(
-        DateTime,
-        nullable=True
-    )
-
-    end_time = Column(
-        DateTime,
-        nullable=True
-    )
-
-    type = Column(
-        String(50),
-        nullable=False
-    )
-
-    created_at = Column(
-        DateTime,
-        server_default=func.now()
-    )
-
-    # Relationships
-    creator = relationship(
-        "User",
-        back_populates="competitions_created"
-    )
-
-    problems = relationship(
-        "CompetitionProblem",
-        back_populates="competition",
-        cascade="all, delete-orphan"
-    )
-
-    participants = relationship(
-        "CompetitionParticipant",
-        back_populates="competition",
-        cascade="all, delete-orphan"
-    )
-
-    submissions = relationship(
-        "Submission",
-        back_populates="competition"
-    )
-
-
-# =========================================================
-# COMPETITION PROBLEMS
-# =========================================================
-
-class CompetitionProblem(Base):
-    __tablename__ = "competition_problems"
-
-    id = Column(Integer, primary_key=True, index=True)
-
-    competition_id = Column(
-        Integer,
-        ForeignKey("competitions.id"),
-        nullable=False
-    )
-
-    problem_id = Column(
-        Integer,
-        ForeignKey("problems.id"),
-        nullable=False
-    )
-
-    marks = Column(
-        Float,
-        nullable=False,
-        default=0
-    )
-
-    # Relationships
-    competition = relationship(
-        "Competition",
-        back_populates="problems"
-    )
-
-    problem = relationship(
-        "Problem",
-        back_populates="competition_problems"
-    )
-
-
-# =========================================================
-# COMPETITION PARTICIPANTS
-# =========================================================
-
-class CompetitionParticipant(Base):
-    __tablename__ = "competition_participants"
-
-    id = Column(Integer, primary_key=True, index=True)
-
-    competition_id = Column(
-        Integer,
-        ForeignKey("competitions.id"),
-        nullable=False
-    )
-
-    student_id = Column(
-        Integer,
-        ForeignKey("users.id"),
-        nullable=False
-    )
-
-    registered_at = Column(
-        DateTime,
-        server_default=func.now()
-    )
-
-    score = Column(
-        Float,
-        nullable=True
-    )
-
-    rank = Column(
-        Integer,
-        nullable=True
-    )
-
-    # Relationships
-    competition = relationship(
-        "Competition",
-        back_populates="participants"
-    )
-
-    student = relationship(
-        "User",
-        back_populates="competitions"
-    )
-
-
-# =========================================================
 # PROBLEM DATASETS (Public sample & Hidden evaluation files)
 # =========================================================
 
@@ -964,6 +796,9 @@ class AcademicPractical(Base):
     start_date = Column(DateTime, nullable=True)
     deadline = Column(DateTime, nullable=True)
     max_marks = Column(Float, nullable=False, default=10.0)
+
+    # Soft delete: archived rows are hidden from normal lists but keep all student history.
+    archived_at = Column(DateTime, nullable=True, index=True)
 
     created_by = Column(
         Integer,
@@ -1055,3 +890,68 @@ class AcademicPracticalStudent(Base):
         "Submission",
         foreign_keys=[submission_id]
     )
+
+
+# =========================================================
+# CODING TEST PROCTORING (basic server-side audit trail)
+# =========================================================
+
+class ProctoringEvent(Base):
+    """
+    Browser-reported exam-integrity event (tab switch, focus loss, copy/paste attempt).
+
+    This is an AUDIT TRAIL, not proof of cheating: browser telemetry can be bypassed or spoofed
+    by the student themselves. `student_id` always comes from the authenticated session.
+    """
+    __tablename__ = "proctoring_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    coding_test_id = Column(Integer, ForeignKey("coding_tests.id"), nullable=False)
+    attempt_id = Column(Integer, ForeignKey("coding_test_students.id"), nullable=False)
+    student_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    event_type = Column(String(30), nullable=False)
+    detail = Column(String(255), nullable=True)
+    client_time = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        Index("ix_proctoring_test_student", "coding_test_id", "student_id"),
+        Index("ix_proctoring_attempt", "attempt_id"),
+    )
+
+
+# =========================================================
+# AI MENTOR (private per-user conversations)
+# =========================================================
+
+class MentorConversation(Base):
+    __tablename__ = "mentor_conversations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    title = Column(String(200), nullable=False, default="New conversation")
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    messages = relationship(
+        "MentorMessage",
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+        order_by="MentorMessage.id",
+    )
+
+    __table_args__ = (Index("ix_mentor_conv_user_updated", "user_id", "updated_at"),)
+
+
+class MentorMessage(Base):
+    __tablename__ = "mentor_messages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    conversation_id = Column(Integer, ForeignKey("mentor_conversations.id", ondelete="CASCADE"), nullable=False)
+    role = Column(String(10), nullable=False)  # "user" | "model"
+    content = Column(LargeText, nullable=False)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+
+    conversation = relationship("MentorConversation", back_populates="messages")
+
+    __table_args__ = (Index("ix_mentor_msg_conv", "conversation_id"), Index("ix_mentor_msg_role_time", "role", "created_at"))

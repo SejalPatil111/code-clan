@@ -60,7 +60,7 @@ import StudentDashboard from "./components/StudentDashboard";
 import StudentRoster from "./components/StudentRoster";
 import AccountSecurityModal from "./components/AccountSecurityModal";
 import UserManagement from "./components/UserManagement";
-import { PREVIEW_TABS, PREVIEW_TABS_ENABLED } from "./featureFlags";
+import AiMentor from "./components/AiMentor";
 import CodingWorkspace from "./components/CodingWorkspace";
 import {
   getCleanStarterTemplate,
@@ -87,7 +87,6 @@ const STUDENT_NAV = [
   { tab: "submissions", label: "My Submissions", icon: History },
   { section: "Community" },
   { tab: "leaderboard", label: "Leaderboard", icon: Award },
-  { tab: "competitions", label: "Competitions", icon: Trophy },
   { tab: "ai_mentor", label: "AI Mentor", icon: Sparkles },
 ];
 
@@ -105,7 +104,6 @@ const TEACHER_NAV = [
   { tab: "submissions", label: "Class Submissions", icon: History },
   { tab: "leaderboard", label: "Leaderboard", icon: Award },
   { section: "More" },
-  { tab: "competitions", label: "Competitions", icon: Trophy },
   { tab: "ai_mentor", label: "AI Assistant", icon: Sparkles },
 ];
 
@@ -115,7 +113,6 @@ const PAGE_TITLES = {
   assignments: "My Coursework & Assignments",
   coding_tests: "Coding Tests",
   leaderboard: "Department Leaderboard",
-  competitions: "Coding Competitions & Hackathons",
   submissions: { student: "My Submission History", teacher: "Class Submission Records" },
   ai_mentor: { student: "AI Mentor & Tutor Assistance", teacher: "AI Teaching Assistant" },
   students: "Student Roster & Progress",
@@ -128,11 +125,9 @@ const PAGE_TITLES = {
   },
 };
 
-// Hides unfinished tabs (Competitions / AI Mentor) unless VITE_ENABLE_PREVIEW_TABS=true, and drops
-// section headings that would be left empty.
+// Drops section headings that would be left empty.
 function visibleNavItems(items) {
-  const filtered = items.filter((item) => item.section || PREVIEW_TABS_ENABLED || !PREVIEW_TABS.includes(item.tab));
-  return filtered.filter((item, idx) => !item.section || (filtered[idx + 1] && !filtered[idx + 1].section));
+  return items.filter((item, idx) => !item.section || (items[idx + 1] && !items[idx + 1].section));
 }
 
 export default function App({ currentUser, onLogout, onSessionUpdate }) {
@@ -3326,51 +3321,6 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
               )}
 
           {/* ========================================================= */}
-          {/* 5. COMPETITIONS */}
-          {/* ========================================================= */}
-          {PREVIEW_TABS_ENABLED && activeTab === "competitions" && (
-            <div className="card">
-              <h3 style={{ fontSize: 18, fontWeight: 700, marginBottom: 16 }}>
-                College Hackathons & Competitions
-              </h3>
-              <p style={{ color: "var(--text-muted)", fontSize: 14, marginBottom: 20 }}>
-                Department-wide coding battles and competitive programming tournaments with ranking leaderboards.
-              </p>
-
-              <div className="table-container">
-                <table className="clan-table">
-                  <thead>
-                    <tr>
-                      <th>Tournament Name</th>
-                      <th>Type</th>
-                      <th>Timeline</th>
-                      <th>Participants</th>
-                      <th>Status</th>
-                      <th>Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td style={{ fontWeight: 600 }}>CodeClan Annual Clash 2026</td>
-                      <td>Competitive Algorithmic Contest</td>
-                      <td>Nov 05 - Nov 06, 2026</td>
-                      <td>48 Enrolled</td>
-                      <td>
-                        <span className="badge badge-easy">Registration Open</span>
-                      </td>
-                      <td>
-                        <button className="btn btn-primary" style={{ padding: "4px 12px", fontSize: 12 }}>
-                          Register
-                        </button>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {/* ========================================================= */}
           {/* 6. SUBMISSIONS HISTORY & CODE / EVALUATION REVIEW */}
           {/* ========================================================= */}
           {activeTab === "submissions" && (
@@ -3716,7 +3666,6 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                         <option value="assignment">Assignment</option>
                         <option value="coding_test">Coding Test</option>
                         <option value="practical">Academic Practical</option>
-                        <option value="competition">Competition</option>
                       </select>
                     </div>
 
@@ -4169,50 +4118,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
           {/* ========================================================= */}
           {/* 7. AI MENTOR */}
           {/* ========================================================= */}
-          {PREVIEW_TABS_ENABLED && activeTab === "ai_mentor" && (
-            <div className="card" style={{ maxWidth: 700, margin: "0 auto", textAlign: "center", padding: "48px 32px" }}>
-              <div
-                style={{
-                  width: 56,
-                  height: 56,
-                  borderRadius: "50%",
-                  background: "var(--accent-light)",
-                  color: "var(--accent)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  margin: "0 auto 16px",
-                }}
-              >
-                <Sparkles size={28} />
-              </div>
-              <h3 style={{ fontSize: 22, fontWeight: 700, marginBottom: 8 }}>AI Coding Mentor & Tutor</h3>
-              <p style={{ color: "var(--text-muted)", fontSize: 14, lineHeight: 1.6, marginBottom: 24 }}>
-                The AI Mentor is designed to provide progressive algorithmic hints, explain compiler errors, and guide students toward solutions without revealing the direct answers.
-              </p>
-              <div
-                style={{
-                  backgroundColor: "var(--bg-subtle)",
-                  padding: 16,
-                  borderRadius: 8,
-                  fontSize: 13,
-                  color: "#475569",
-                  textAlign: "left",
-                  marginBottom: 24,
-                }}
-              >
-                <strong>Planned Capabilities (Phase 11):</strong>
-                <ul style={{ paddingLeft: 20, marginTop: 8, display: "flex", flexDirection: "column", gap: 4 }}>
-                  <li>Progressive hints on time/space complexity bottlenecks.</li>
-                  <li>Syntactical and runtime error explanation in human terms.</li>
-                  <li>Teacher assistance for auto-generating problem statements & test cases.</li>
-                </ul>
-              </div>
-              <span className="badge badge-medium" style={{ fontSize: 13, padding: "6px 16px" }}>
-                Under Integration (Phase 11)
-              </span>
-            </div>
-          )}
+          {activeTab === "ai_mentor" && <AiMentor currentUser={currentUser} />}
 
           {/* ========================================================= */}
           {/* 8. TEACHER WORKSPACE (teachers only) */}
