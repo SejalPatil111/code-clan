@@ -18,21 +18,64 @@ import secrets
 import time
 from typing import Optional
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import User
 
-from app.secrets_config import load_secret_key
+from app.secrets_config import is_production, load_secret_key
 
 # No hardcoded fallback: production requires a strong SECRET_KEY (see app/secrets_config.py).
 SECRET_KEY = load_secret_key()
 TOKEN_TTL_SECONDS = int(os.getenv("TOKEN_TTL_SECONDS", str(60 * 60 * 8)))  # 8h default
 PBKDF2_ITERATIONS = 200_000
+AUTH_COOKIE_NAME = "codeclan_session"
+CSRF_COOKIE_NAME = "codeclan_csrf"
+CSRF_HEADER_NAME = "x-csrf-token"
+_UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 _bearer = HTTPBearer(auto_error=False)
+
+
+def _cookie_secure() -> bool:
+    override = os.getenv("COOKIE_SECURE", "").strip().lower()
+    if override in ("true", "1", "yes"):
+        return True
+    if override in ("false", "0", "no"):
+        return False
+    return is_production()
+
+
+def set_auth_cookies(response: Response, token: str) -> str:
+    """Set HttpOnly session cookie + SameSite=Lax + double-submit CSRF token cookie."""
+    secure = _cookie_secure()
+    csrf_token = secrets.token_urlsafe(32)
+    response.set_cookie(
+        key=AUTH_COOKIE_NAME,
+        value=token,
+        max_age=TOKEN_TTL_SECONDS,
+        httponly=True,
+        secure=secure,
+        samesite="lax",
+        path="/",
+    )
+    response.set_cookie(
+        key=CSRF_COOKIE_NAME,
+        value=csrf_token,
+        max_age=TOKEN_TTL_SECONDS,
+        httponly=False,  # JS reads this and echoes it in X-CSRF-Token
+        secure=secure,
+        samesite="lax",
+        path="/",
+    )
+    return csrf_token
+
+
+def clear_auth_cookies(response: Response) -> None:
+    response.delete_cookie(key=AUTH_COOKIE_NAME, path="/")
+    response.delete_cookie(key=CSRF_COOKIE_NAME, path="/")
 
 
 # =========================================================
@@ -112,6 +155,7 @@ def decode_access_token(token: str) -> Optional[dict]:
 # =========================================================
 
 def get_current_user(
+    request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),
     db: Session = Depends(get_db),
 ) -> User:
@@ -120,9 +164,30 @@ def get_current_user(
         detail="Not authenticated. Please log in.",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    if not credentials:
+    raw_token: Optional[str] = None
+    used_cookie = False
+    if credentials and credentials.credentials:
+        raw_token = credentials.credentials
+    else:
+        cookie_tok = request.cookies.get(AUTH_COOKIE_NAME)
+        if cookie_tok:
+            raw_token = cookie_tok
+            used_cookie = True
+
+    if not raw_token:
         raise unauthorized
-    payload = decode_access_token(credentials.credentials)
+
+    # Cookie-authenticated state-changing requests must pass double-submit CSRF verification.
+    if used_cookie and request.method.upper() in _UNSAFE_METHODS:
+        csrf_cookie = request.cookies.get(CSRF_COOKIE_NAME, "")
+        csrf_header = request.headers.get(CSRF_HEADER_NAME, "")
+        if not csrf_cookie or not csrf_header or not hmac.compare_digest(csrf_cookie, csrf_header):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="CSRF token missing or invalid.",
+            )
+
+    payload = decode_access_token(raw_token)
     if not payload:
         raise unauthorized
     user = db.query(User).filter(User.id == payload.get("sub")).first()

@@ -65,6 +65,9 @@ class UserProvisionResponse(UserResponse):
 
     invite_code: Optional[str] = None
     invite_expires_at: Optional[datetime] = None
+    email_sent: bool = False
+    email_status: str = "not_configured"  # sent | not_configured | failed
+    email_message: Optional[str] = None
 
 
 class LoginRequest(BaseModel):

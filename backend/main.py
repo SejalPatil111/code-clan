@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 import zipfile
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import desc, func, inspect, text
 from sqlalchemy.orm import Session
@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from app.auth import (
     SECRET_KEY,
     INVITE_TTL_HOURS,
+    clear_auth_cookies,
     create_access_token,
     dummy_password_hash,
     generate_invite_code,
@@ -28,11 +29,13 @@ from app.auth import (
     hash_password,
     require_roles,
     require_teacher,
+    set_auth_cookies,
     verify_invite_code,
     verify_password,
 )
 from app.secrets_config import assert_distinct_in_production
 from app.audit import audit
+from app.mailer import EmailDeliveryResult, send_invite_email, send_password_reset_email
 from app.password_policy import password_problem
 from app.web_security import (
     CORS_ALLOW_HEADERS,
@@ -181,31 +184,31 @@ async def _add_security_headers(request: Request, call_next):
     return response
 
 from app.routers import admin_users as _admin_users_router
+from app.routers import ai_mentor as _ai_mentor_router
+from app.routers import proctoring as _proctoring_router
+from app.routers import teacher_crud as _teacher_crud_router
 
 app.include_router(_admin_users_router.router)
+app.include_router(_teacher_crud_router.router)
+app.include_router(_ai_mentor_router.router)
+app.include_router(_proctoring_router.router)
 
-# Rate limiting state for /submissions/run-samples (per user_id, sliding 60s window)
+# Rate limiting state for /submissions/run-samples (per user_id, sliding 60s window; Redis-backed if configured)
 SAMPLE_RUN_RATE_LIMIT = int(os.getenv("SAMPLE_RUN_RATE_LIMIT_PER_MIN", "15"))
-_sample_run_timestamps: dict[int, list[float]] = defaultdict(list)
-_rate_limit_lock = threading.Lock()
+from app.rate_limit import SlidingWindow as _SlidingWindow
+_sample_run_window = _SlidingWindow(SAMPLE_RUN_RATE_LIMIT, 60, name="sample_run")
 
 GRADER_URL = os.getenv("GRADER_URL", "").strip()
 INLINE_GRADING_FALLBACK = os.getenv("INLINE_GRADING_FALLBACK", "true").lower() == "true"
 
 
 def _check_sample_rate_limit(user_id: int) -> None:
-    now = time.time()
-    window_start = now - 60.0
-    with _rate_limit_lock:
-        recent = [ts for ts in _sample_run_timestamps[user_id] if ts > window_start]
-        if len(recent) >= SAMPLE_RUN_RATE_LIMIT:
-            _sample_run_timestamps[user_id] = recent
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=f"Rate limit exceeded ({SAMPLE_RUN_RATE_LIMIT} sample runs per minute). Please wait a moment.",
-            )
-        recent.append(now)
-        _sample_run_timestamps[user_id] = recent
+    wait = _sample_run_window.hit(f"u:{user_id}")
+    if wait:
+        raise too_many(
+            f"Rate limit exceeded ({SAMPLE_RUN_RATE_LIMIT} sample runs per minute). Please wait a moment.",
+            wait,
+        )
 
 
 @app.get("/", tags=["General"])
@@ -336,7 +339,7 @@ def _normalize_email(email: str) -> str:
 
 
 @app.post("/auth/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED, tags=["Auth"])
-def register(payload: RegisterRequest, request: Request, db: Session = Depends(get_db)):
+def register(payload: RegisterRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     """
     Public self-registration. ALWAYS creates a Student.
 
@@ -402,11 +405,13 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
 
     audit("register", ip=client_ip(request), actor_id=user.id, actor_role=user.role,
           activated_invite=bool(existing))
-    return AuthResponse(access_token=create_access_token(user), user=user)
+    token = create_access_token(user)
+    set_auth_cookies(response, token)
+    return AuthResponse(access_token=token, user=user)
 
 
 @app.post("/auth/login", response_model=AuthResponse, tags=["Auth"])
-def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)):
+def login(payload: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     """
     Brute-force protected login. Throttled per IP, with temporary lockouts after repeated failures
     (per IP+email and per email). Unknown email, wrong password and not-yet-activated accounts all
@@ -445,13 +450,23 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
             detail="This account has been deactivated. Contact an administrator.",
         )
     audit("login_success", ip=ip, actor_id=user.id, actor_role=user.role)
-    return AuthResponse(access_token=create_access_token(user), user=user)
+    token = create_access_token(user)
+    set_auth_cookies(response, token)
+    return AuthResponse(access_token=token, user=user)
+
+
+@app.post("/auth/logout", tags=["Auth"])
+def logout_current_session(response: Response):
+    """Clear HttpOnly session & CSRF cookies for the current browser."""
+    clear_auth_cookies(response)
+    return {"message": "Signed out."}
 
 
 @app.post("/auth/change-password", response_model=AuthResponse, tags=["Auth"])
 def change_password(
     payload: ChangePasswordRequest,
     request: Request,
+    response: Response,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -478,24 +493,28 @@ def change_password(
     db.commit()
     db.refresh(current_user)
     audit("password_changed", ip=ip, actor_id=current_user.id, actor_role=current_user.role)
-    return AuthResponse(access_token=create_access_token(current_user), user=current_user)
+    token = create_access_token(current_user)
+    set_auth_cookies(response, token)
+    return AuthResponse(access_token=token, user=current_user)
 
 
 @app.post("/auth/logout-all", tags=["Auth"])
 def logout_all_sessions(
     request: Request,
+    response: Response,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """Revoke every access token issued to you (all devices, including this one)."""
     current_user.token_version = int(current_user.token_version or 0) + 1
     db.commit()
+    clear_auth_cookies(response)
     audit("sessions_revoked", ip=client_ip(request), actor_id=current_user.id, actor_role=current_user.role)
     return {"message": "All sessions have been signed out."}
 
 
 @app.post("/auth/reset-password", response_model=AuthResponse, tags=["Auth"])
-def reset_password(payload: ResetPasswordRequest, request: Request, db: Session = Depends(get_db)):
+def reset_password(payload: ResetPasswordRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     """Complete a password reset with a one-time code issued by a teacher/admin (or the operator CLI)."""
     ip = client_ip(request)
     email = _normalize_email(payload.email)
@@ -534,7 +553,9 @@ def reset_password(payload: ResetPasswordRequest, request: Request, db: Session 
     login_pair_lock.success(f"{ip}|{email}")
     login_email_lock.success(email)
     audit("password_reset", ip=ip, actor_id=user.id, actor_role=user.role)
-    return AuthResponse(access_token=create_access_token(user), user=user)
+    token = create_access_token(user)
+    set_auth_cookies(response, token)
+    return AuthResponse(access_token=token, user=user)
 
 
 @app.get("/auth/me", response_model=UserResponse, tags=["Auth"])
@@ -558,7 +579,11 @@ def _issue_invite(target: User) -> str:
     return code
 
 
-def _provision_response(user: User, code: Optional[str]) -> UserProvisionResponse:
+def _provision_response(
+    user: User,
+    code: Optional[str],
+    delivery: Optional[EmailDeliveryResult] = None,
+) -> UserProvisionResponse:
     return UserProvisionResponse(
         id=user.id,
         name=user.name,
@@ -567,6 +592,9 @@ def _provision_response(user: User, code: Optional[str]) -> UserProvisionRespons
         created_at=user.created_at,
         invite_code=code,
         invite_expires_at=user.invite_expires_at if code else None,
+        email_sent=delivery.sent if delivery else False,
+        email_status=delivery.status if delivery else "not_configured",
+        email_message=delivery.message if delivery else None,
     )
 
 
@@ -607,6 +635,7 @@ def create_user(
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
+    delivery = send_invite_email(new_user.email, new_user.name, new_user.role, code, new_user.invite_expires_at)
     audit(
         "user_provisioned",
         ip=client_ip(request),
@@ -614,8 +643,9 @@ def create_user(
         actor_role=current_user.role,
         target_id=new_user.id,
         target_role=new_user.role,
+        email_status=delivery.status,
     )
-    return _provision_response(new_user, code)
+    return _provision_response(new_user, code, delivery)
 
 
 @app.post("/users/{user_id}/invite", response_model=UserProvisionResponse, tags=["Users"])
@@ -646,6 +676,7 @@ def reissue_user_invite(
     code = _issue_invite(target)
     db.commit()
     db.refresh(target)
+    delivery = send_invite_email(target.email, target.name, target.role, code, target.invite_expires_at)
     audit(
         "user_invite_reissued",
         ip=client_ip(request),
@@ -653,8 +684,9 @@ def reissue_user_invite(
         actor_role=current_user.role,
         target_id=target.id,
         target_role=target.role,
+        email_status=delivery.status,
     )
-    return _provision_response(target, code)
+    return _provision_response(target, code, delivery)
 
 
 @app.post("/users/{user_id}/reset-code", response_model=UserProvisionResponse, tags=["Users"])
@@ -684,6 +716,7 @@ def issue_user_reset_code(
     code = _issue_invite(target)
     db.commit()
     db.refresh(target)
+    delivery = send_password_reset_email(target.email, target.name, code, target.invite_expires_at)
     audit(
         "user_reset_code_issued",
         ip=client_ip(request),
@@ -691,8 +724,9 @@ def issue_user_reset_code(
         actor_role=current_user.role,
         target_id=target.id,
         target_role=target.role,
+        email_status=delivery.status,
     )
-    return _provision_response(target, code)
+    return _provision_response(target, code, delivery)
 
 
 def _account_status(u: User) -> str:
@@ -1146,7 +1180,7 @@ def list_problems(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    query = db.query(Problem)
+    query = db.query(Problem).filter(Problem.archived_at.is_(None))
     if difficulty:
         query = query.filter(Problem.difficulty == difficulty)
     if topic:
@@ -1170,7 +1204,8 @@ def get_problem(
 ):
     problem = db.query(Problem).filter(Problem.id == problem_id).first()
     if not problem or (
-        not _is_staff(current_user) and problem_id in _hidden_problem_ids_for_student(db, current_user)
+        not _is_staff(current_user)
+        and (problem.archived_at is not None or problem_id in _hidden_problem_ids_for_student(db, current_user))
     ):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Problem not found.")
     return _build_public_problem_response(problem)
@@ -2273,7 +2308,7 @@ def list_assignments(
         student_id = current_user.id
         created_by = None
 
-    query = db.query(Assignment)
+    query = db.query(Assignment).filter(Assignment.archived_at.is_(None))
     if created_by:
         query = query.filter(Assignment.created_by == created_by)
     if student_id:
@@ -2316,7 +2351,7 @@ def get_assignment(
     current_user: User = Depends(get_current_user),
 ):
     a = db.query(Assignment).filter(Assignment.id == assignment_id).first()
-    if not a:
+    if not a or (not _is_staff(current_user) and a.archived_at is not None):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignment not found.")
     if _is_staff(current_user):
         return _build_assignment_response(a, db=db, student_id=student_id)
@@ -2602,7 +2637,7 @@ def list_academic_practicals(
     current_user: User = Depends(get_current_user),
 ):
     is_teacher = current_user.role in ("teacher", "admin")
-    query = db.query(AcademicPractical)
+    query = db.query(AcademicPractical).filter(AcademicPractical.archived_at.is_(None))
 
     if not is_teacher:
         target_sid = current_user.id
@@ -2673,7 +2708,7 @@ def get_academic_practical(
     current_user: User = Depends(get_current_user),
 ):
     prac = db.query(AcademicPractical).filter(AcademicPractical.id == practical_id).first()
-    if not prac:
+    if not prac or (not (current_user.role in ("teacher", "admin")) and prac.archived_at is not None):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Academic practical not found.")
     is_teacher = current_user.role in ("teacher", "admin")
     if not is_teacher and not _student_assigned_to_practical(db, practical_id, current_user.id):
@@ -2695,7 +2730,7 @@ def start_academic_practical(
     current_user: User = Depends(get_current_user),
 ):
     prac = db.query(AcademicPractical).filter(AcademicPractical.id == practical_id).first()
-    if not prac:
+    if not prac or (not (current_user.role in ("teacher", "admin")) and prac.archived_at is not None):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Academic practical not found.")
 
     rec = (
@@ -2727,7 +2762,7 @@ def submit_academic_practical(
     Submit an academic practical (manual completion report / file attachment or linked coding submission).
     """
     prac = db.query(AcademicPractical).filter(AcademicPractical.id == practical_id).first()
-    if not prac:
+    if not prac or (not (current_user.role in ("teacher", "admin")) and prac.archived_at is not None):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Academic practical not found.")
 
     rec = (
@@ -2791,7 +2826,7 @@ def evaluate_student_practical(
     current_user: User = Depends(require_teacher),
 ):
     prac = db.query(AcademicPractical).filter(AcademicPractical.id == practical_id).first()
-    if not prac:
+    if not prac or (not (current_user.role in ("teacher", "admin")) and prac.archived_at is not None):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Academic practical not found.")
 
     rec = (
@@ -2968,7 +3003,7 @@ def list_coding_tests(
     is_staff = _is_staff(current_user)
     if not is_staff:
         student_id = current_user.id  # students only see their own progress
-    tests = db.query(CodingTest).order_by(desc(CodingTest.created_at)).all()
+    tests = db.query(CodingTest).filter(CodingTest.archived_at.is_(None)).order_by(desc(CodingTest.created_at)).all()
     responses = [
         _build_coding_test_response(t, student_id, hide_problems_before_start=not is_staff) for t in tests
     ]
@@ -3002,7 +3037,7 @@ def get_coding_test(
     current_user: User = Depends(get_current_user),
 ):
     t = db.query(CodingTest).filter(CodingTest.id == test_id).first()
-    if not t:
+    if not t or (not _is_staff(current_user) and t.archived_at is not None):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Coding test not found.")
     if _is_staff(current_user):
         return _build_coding_test_response(t, student_id=student_id)
@@ -3365,7 +3400,7 @@ def student_overview(
         ),
     )[:8]
 
-    tests = db.query(CodingTest).order_by(desc(CodingTest.created_at)).all()
+    tests = db.query(CodingTest).filter(CodingTest.archived_at.is_(None)).order_by(desc(CodingTest.created_at)).all()
     test_responses = [_build_coding_test_response(t, current_user.id) for t in tests]
     pending_tests = [t for t in test_responses if t.my_status not in COMPLETED_TEST_STATUSES][:5]
 

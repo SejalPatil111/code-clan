@@ -35,7 +35,7 @@ def load_cors_origins() -> List[str]:
 
 
 CORS_ALLOW_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
-CORS_ALLOW_HEADERS = ["Authorization", "Content-Type", "Accept"]
+CORS_ALLOW_HEADERS = ["Authorization", "Content-Type", "Accept", "X-CSRF-Token"]
 
 # Interactive API docs load assets from a CDN, so they are exempt from the strict API CSP.
 _DOC_PATHS = ("/docs", "/redoc", "/openapi.json")
