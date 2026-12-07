@@ -1,4 +1,4 @@
-"""
+﻿"""
 CodeClan Grader Worker & Universal Execution Queue Processor.
 
 Responsibilities:
@@ -1327,70 +1327,10 @@ class _InternalGraderHandler(BaseHTTPRequestHandler):
 
 
 def _ensure_worker_schema() -> None:
-    Base.metadata.create_all(bind=engine)
-    inspector = inspect(engine)
-    table_names = set(inspector.get_table_names())
-    if "problems" in table_names:
-        prob_cols = {c["name"] for c in inspector.get_columns("problems")}
-        prob_alters = []
-        if "environment_id" not in prob_cols:
-            prob_alters.append("ADD COLUMN environment_id VARCHAR(40) NOT NULL DEFAULT 'cp'")
-        if "problem_type" not in prob_cols:
-            prob_alters.append("ADD COLUMN problem_type VARCHAR(40) NOT NULL DEFAULT 'competitive'")
-        if "evaluation_type" not in prob_cols:
-            prob_alters.append("ADD COLUMN evaluation_type VARCHAR(40) NOT NULL DEFAULT 'exact'")
-        if "evaluation_config" not in prob_cols:
-            prob_alters.append("ADD COLUMN evaluation_config TEXT NULL")
-        if "resource_overrides" not in prob_cols:
-            prob_alters.append("ADD COLUMN resource_overrides TEXT NULL")
-        if "starter_files" not in prob_cols:
-            prob_alters.append("ADD COLUMN starter_files TEXT NULL")
-        if "entry_point" not in prob_cols:
-            prob_alters.append("ADD COLUMN entry_point VARCHAR(120) NULL")
-        if "max_score" not in prob_cols:
-            prob_alters.append("ADD COLUMN max_score FLOAT NOT NULL DEFAULT 10.0")
-        if prob_alters:
-            with engine.begin() as conn:
-                for stmt in prob_alters:
-                    conn.execute(text(f"ALTER TABLE problems {stmt}"))
-    if "submissions" in table_names:
-        sub_cols = {c["name"] for c in inspector.get_columns("submissions")}
-        alter_stmts = []
-        if "files_json" not in sub_cols:
-            alter_stmts.append("ADD COLUMN files_json TEXT NULL")
-        if "entry_point" not in sub_cols:
-            alter_stmts.append("ADD COLUMN entry_point VARCHAR(120) NULL")
-        if "metrics_json" not in sub_cols:
-            alter_stmts.append("ADD COLUMN metrics_json TEXT NULL")
-        if "practical_id" not in sub_cols:
-            alter_stmts.append("ADD COLUMN practical_id INT NULL")
-        if alter_stmts:
-            with engine.begin() as conn:
-                for stmt in alter_stmts:
-                    conn.execute(text(f"ALTER TABLE submissions {stmt}"))
-    if "coding_test_students" in table_names:
-        cts_cols = {c["name"] for c in inspector.get_columns("coding_test_students")}
-        cts_alters = []
-        if "xp_awarded" not in cts_cols:
-            cts_alters.append("ADD COLUMN xp_awarded TINYINT(1) NOT NULL DEFAULT 0")
-        if "xp_awarded_amount" not in cts_cols:
-            cts_alters.append("ADD COLUMN xp_awarded_amount INT NOT NULL DEFAULT 0")
-        if "xp_awarded_at" not in cts_cols:
-            cts_alters.append("ADD COLUMN xp_awarded_at DATETIME NULL")
-        if cts_alters:
-            with engine.begin() as conn:
-                for stmt in cts_alters:
-                    conn.execute(text(f"ALTER TABLE coding_test_students {stmt}"))
-    if "assignments" in table_names:
-        asgn_cols = {c["name"] for c in inspector.get_columns("assignments")}
-        if "allow_copy_paste" not in asgn_cols:
-            with engine.begin() as conn:
-                conn.execute(text("ALTER TABLE assignments ADD COLUMN allow_copy_paste TINYINT(1) NOT NULL DEFAULT 1"))
-    if "coding_tests" in table_names:
-        ct_cols = {c["name"] for c in inspector.get_columns("coding_tests")}
-        if "allow_copy_paste" not in ct_cols:
-            with engine.begin() as conn:
-                conn.execute(text("ALTER TABLE coding_tests ADD COLUMN allow_copy_paste TINYINT(1) NOT NULL DEFAULT 0"))
+    """Schema is owned by Alembic (app/db_migrate.py); the grader only needs it to be up to date."""
+    from app.db_migrate import upgrade_database
+
+    upgrade_database()
 
 
 def run_worker_forever() -> None:

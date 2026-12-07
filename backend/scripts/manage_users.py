@@ -1,4 +1,4 @@
-"""
+﻿"""
 CodeClan operator CLI: first admin + teacher/admin invites.
 
 Run from the backend/ directory (or inside the backend container):
@@ -69,8 +69,9 @@ def main(argv=None) -> int:
 
     args = p.parse_args(argv)
 
-    Base.metadata.create_all(bind=engine)
-    ensure_invite_columns(engine)
+    from app.db_migrate import upgrade_database
+
+    upgrade_database()
     db = SessionLocal()
     try:
         if args.cmd == "create-admin":

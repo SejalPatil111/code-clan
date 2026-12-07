@@ -8,10 +8,15 @@ from sqlalchemy import (
     Float,
     ForeignKey
 )
+from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
 
 from app.database import Base
+
+# MySQL TEXT holds only ~64 KB; API limits allow 256 KB (code) / 512 KB (multi-file). MEDIUMTEXT = 16 MB.
+# Other dialects (SQLite in tests) use plain TEXT, which has no such limit.
+LargeText = Text().with_variant(MEDIUMTEXT(), "mysql")
 
 
 # =========================================================
@@ -226,7 +231,7 @@ class Submission(Base):
         nullable=False
     )
 
-    code = Column(Text, nullable=False)
+    code = Column(LargeText, nullable=False)
 
     language = Column(String(30), nullable=False)
 
@@ -307,7 +312,7 @@ class Submission(Base):
     )
 
     # Multi-file submission & evaluation metrics
-    files_json = Column(Text, nullable=True)
+    files_json = Column(LargeText, nullable=True)
     entry_point = Column(String(120), nullable=True)
     metrics_json = Column(Text, nullable=True)
 
