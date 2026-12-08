@@ -6568,7 +6568,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
               kind={editingActivity.kind}
               item={editingActivity.item}
               allProblems={problems}
-              allStudents={students}
+              allStudents={usersList.filter((u) => u.role === "student")}
               onClose={() => setEditingActivity(null)}
               onSaved={async () => {
                 setManageFeedback({ type: "success", text: "Changes saved successfully." });
