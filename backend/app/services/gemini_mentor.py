@@ -11,7 +11,7 @@ from typing import List, Optional, Tuple
 
 logger = logging.getLogger("codeclan.mentor")
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 SYSTEM_INSTRUCTION = (
     "You are CodeClan AI Mentor, an educational programming assistant. Your goal is to help "
@@ -140,6 +140,10 @@ def generate_mentor_reply(
         status_code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
         msg_lower = str(exc).lower()
         logger.warning("mentor_api_error model=%s error_type=%s status=%s", model_id, type(exc).__name__, status_code)
+        if status_code == 404 or "not_found" in msg_lower:
+            raise MentorUnavailableError(
+                f"Configured Gemini model '{model_id}' is not available for this API key. Update GEMINI_MODEL in .env."
+            ) from exc
         if status_code == 429 or "429" in msg_lower or "resource_exhausted" in msg_lower or "quota" in msg_lower or "rate limit" in msg_lower:
             raise MentorQuotaError(
                 "The Gemini API free-tier rate limit or daily quota has been reached. Please wait a minute or try again later."

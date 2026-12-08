@@ -11,7 +11,7 @@ CodeClan's AI Mentor runs strictly on the FastAPI backend using the official `go
 ### Configuration (`backend/.env` or root `.env`)
 ```env
 GEMINI_API_KEY=your_google_ai_studio_key
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-3.5-flash-lite
 GEMINI_TIMEOUT_SECONDS=30
 GEMINI_MAX_OUTPUT_TOKENS=1536
 GEMINI_MAX_PROMPT_CHARS=8000
