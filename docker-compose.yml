@@ -147,6 +147,18 @@ services:
       EXECUTION_ENV: ${EXECUTION_ENV:-development}
       GRADER_URL: http://grader:8090
       INLINE_GRADING_FALLBACK: "false"
+      # Optional features (AI Mentor, SMTP email delivery, Redis rate limiting)
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-CodeClan <no-reply@codeclan.local>}
+      SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
+      SMTP_USE_SSL: ${SMTP_USE_SSL:-false}
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-http://localhost:5173}
+      REDIS_URL: ${REDIS_URL:-}
       # Windows bind mounts don't emit file events inside Linux containers; poll for --reload.
       WATCHFILES_FORCE_POLLING: "true"
     ports:
