@@ -32,7 +32,7 @@ _ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"
 
 def _config() -> Config:
     cfg = Config(str(_ALEMBIC_INI))
-    cfg.set_main_option("script_location", str(_ALEMBIC_INI.parent / "alembic"))
+    cfg.set_main_option("script_location", str(_ALEMBIC_INI.parent / "migrations"))
     return cfg
 
 
