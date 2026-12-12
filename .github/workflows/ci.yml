@@ -78,11 +78,12 @@ jobs:
       GRADER_INTERNAL_TOKEN: ci-config-check-grader-token-bbbbbbbbbbbbbbbbbb
       MYSQL_PASSWORD: ci-config-check
       MYSQL_ROOT_PASSWORD: ci-config-check
+      CORS_ORIGINS: https://ci.codeclan.invalid
     steps:
       - uses: actions/checkout@v4
       - name: Validate compose files
         run: |
           docker compose -f docker-compose.yml config -q
-          docker compose -f docker-compose.prod.yml config -q
+          docker compose -f docker-compose.prod.yml --profile https config -q
       - name: Build production frontend image (nginx)
         run: docker build -f frontend/Dockerfile.prod -t codeclan-frontend-prod frontend
