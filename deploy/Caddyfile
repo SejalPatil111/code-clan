@@ -1,7 +1,41 @@
-# Optional HTTPS front door (docker compose --profile https). Caddy obtains and renews certificates
-# automatically for a real public DOMAIN; for DOMAIN=localhost it issues a locally-trusted internal cert.
+# =============================================================================
+# CodeClan Production Reverse Proxy & Automatic HTTPS (Caddy v2)
+#
+# Usage:
+#   Set DOMAIN=your-domain.edu, ACME_EMAIL=admin@your-domain.edu, and
+#   CORS_ORIGINS=https://your-domain.edu in .env, then start with:
+#     docker compose -f docker-compose.prod.yml --profile https up -d
+#
+# Behavior:
+# - For a real public DOMAIN with DNS A/AAAA records pointing to this server,
+#   Caddy automatically obtains and renews Let's Encrypt TLS certificates and
+#   redirects all HTTP (:80) traffic to HTTPS (:443).
+# - For DOMAIN=localhost, Caddy issues a local internal TLS cert for testing.
+# =============================================================================
+
+{
+	email {$ACME_EMAIL:}
+}
+
 {$DOMAIN:localhost} {
 	encode zstd gzip
-	reverse_proxy frontend:8080
-	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+	# Security headers
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		-Server
+	}
+
+	# Route all traffic through the hardened nginx frontend container, which serves
+	# the static React SPA and proxies /api/* to FastAPI on the internal network.
+	# Caddy v2 automatically forwards WebSocket upgrades and preserves X-Forwarded-Proto.
+	reverse_proxy frontend:8080 {
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Real-IP {remote_host}
+		flush_interval -1
+	}
 }

@@ -3,15 +3,22 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime, timedelta
-from typing import List
+from typing import List, Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import desc, func
 from sqlalchemy.orm import Session
 
 from app.auth import get_current_user, require_roles, require_teacher
 from app.database import get_db
 from app.grading.worker import STATUS_ACCEPTED, TERMINAL_STATUSES
+from app.services.penalties import get_student_xp_penalty_total, sync_all_overdue_penalties
+from app.services.analytics_service import _compute_batch_xp, build_class_analytics, build_student_analytics
+from app.services.courses import (
+    compute_course_xp_and_leaderboard,
+    get_teacher_scoped_student_ids,
+    require_course_member,
+)
 from app.models import (
     Assignment,
     AssignmentStudent,
@@ -99,58 +106,124 @@ def compute_student_xp_and_stats(stu_id: int, db: Session) -> dict:
             )
 
     test_xp = sum(awarded_test_xp_by_test.values())
-    total_xp = int(round(practice_xp + test_xp))
+    gross_xp = int(round(practice_xp + test_xp))
+    xp_deducted = get_student_xp_penalty_total(db, stu_id)
+    total_xp = max(0, gross_xp - xp_deducted)
     tests_done = len({cts.coding_test_id for cts in completed_test_rows})
 
     return {
         "xp": total_xp,
+        "gross_xp": gross_xp,
+        "xp_deducted": xp_deducted,
         "tests_completed": tests_done,
         "problems_solved": len(solved_problems),
     }
 
 
-def _student_progress(stu: User, db: Session) -> StudentProgress:
-    stats = compute_student_xp_and_stats(stu.id, db)
-    subs_q = db.query(Submission).filter(Submission.user_id == stu.id)
-    total_subs = subs_q.count()
-    accepted = subs_q.filter(Submission.status == STATUS_ACCEPTED).count()
-    attempted = (
-        db.query(func.count(func.distinct(Submission.problem_id)))
-        .filter(Submission.user_id == stu.id)
-        .scalar()
-        or 0
-    )
-    last_sub = subs_q.order_by(desc(Submission.submitted_at)).first()
-    assigned = db.query(AssignmentStudent).filter(AssignmentStudent.student_id == stu.id).count()
+def _batch_student_progress(students: List[User], db: Session) -> List[StudentProgress]:
+    """
+    Eliminates N+1 queries across /teacher/students, /teacher/overview, and /student/overview.
+    Computes XP, submission counts, accepted counts, distinct attempted problems, assignment counts,
+    and last_active for N students in ~5 batched SQL queries total.
+    """
+    if not students:
+        return []
+    sids = [s.id for s in students]
+    xp_map = _compute_batch_xp(db, sids)
 
-    return StudentProgress(
-        user_id=stu.id,
-        name=stu.name,
-        email=stu.email,
-        joined_at=stu.created_at,
-        xp=stats["xp"],
-        tests_completed=stats["tests_completed"],
-        problems_solved=stats["problems_solved"],
-        total_submissions=total_subs,
-        accepted_submissions=accepted,
-        problems_attempted=attempted,
-        assignments_assigned=assigned,
-        last_active=last_sub.submitted_at if last_sub else None,
+    sub_agg = (
+        db.query(
+            Submission.user_id,
+            func.count(Submission.id),
+            func.count(func.distinct(Submission.problem_id)),
+            func.max(Submission.submitted_at),
+        )
+        .filter(Submission.user_id.in_(sids))
+        .group_by(Submission.user_id)
+        .all()
     )
+    sub_stats = {int(uid): (int(cnt), int(att), last_at) for uid, cnt, att, last_at in sub_agg}
+
+    acc_agg = (
+        db.query(Submission.user_id, func.count(Submission.id))
+        .filter(Submission.user_id.in_(sids), Submission.status == STATUS_ACCEPTED)
+        .group_by(Submission.user_id)
+        .all()
+    )
+    acc_map = {int(uid): int(cnt) for uid, cnt in acc_agg}
+
+    asgn_agg = (
+        db.query(AssignmentStudent.student_id, func.count(AssignmentStudent.id))
+        .filter(AssignmentStudent.student_id.in_(sids))
+        .group_by(AssignmentStudent.student_id)
+        .all()
+    )
+    asgn_map = {int(uid): int(cnt) for uid, cnt in asgn_agg}
+
+    out: List[StudentProgress] = []
+    for stu in students:
+        st = xp_map.get(stu.id, {"xp": 0, "tests_completed": 0, "problems_solved": 0})
+        total_subs, attempted, last_at = sub_stats.get(stu.id, (0, 0, None))
+        out.append(
+            StudentProgress(
+                user_id=stu.id,
+                name=stu.name,
+                email=stu.email,
+                joined_at=stu.created_at,
+                xp=st["xp"],
+                tests_completed=st["tests_completed"],
+                problems_solved=st["problems_solved"],
+                total_submissions=total_subs,
+                accepted_submissions=acc_map.get(stu.id, 0),
+                problems_attempted=attempted,
+                assignments_assigned=asgn_map.get(stu.id, 0),
+                last_active=last_at,
+            )
+        )
+    return out
+
+
+def _student_progress(stu: User, db: Session) -> StudentProgress:
+    return _batch_student_progress([stu], db)[0]
 
 
 @router.get("/leaderboard", response_model=List[LeaderboardEntry], tags=["Leaderboard"])
 def get_leaderboard(
+    course_id: Optional[int] = Query(None),
+    period: str = Query("overall", pattern="^(overall|weekly|monthly)$"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Authenticated users. Student emails are only shown to teachers/admins."""
+    """
+    Authenticated users. Student emails are only shown to teachers/admins.
+    - Without course_id: preserves the department-wide global leaderboard.
+    - With course_id: verifies course membership/teacher authorization and computes
+      strictly course-scoped XP (never mixing XP from other courses).
+    """
     show_email = current_user.role in ("teacher", "admin")
+    if course_id is not None:
+        require_course_member(db, course_id, current_user)
+        entries = compute_course_xp_and_leaderboard(db, course_id, period=period, show_email=show_email)
+        return [
+            LeaderboardEntry(
+                rank=e["rank"],
+                user_id=e["user_id"],
+                name=e["name"],
+                email=e["email"],
+                role=e["role"],
+                tests_completed=e["tests_completed"],
+                problems_solved=e["problems_solved"],
+                xp=e["xp"],
+            )
+            for e in entries
+        ]
+
     students = db.query(User).filter(User.role == "student").all()
+    xp_map = _compute_batch_xp(db, [s.id for s in students])
     results = []
 
     for stu in students:
-        stats = compute_student_xp_and_stats(stu.id, db)
+        stats = xp_map.get(stu.id, {"xp": 0, "tests_completed": 0, "problems_solved": 0})
         results.append(
             {
                 "user_id": stu.id,
@@ -207,7 +280,7 @@ def teacher_overview(
     week_ago = datetime.utcnow() - timedelta(days=7)
     recent = db.query(Submission).order_by(desc(Submission.submitted_at), desc(Submission.id)).limit(8).all()
 
-    progress = [_student_progress(s, db) for s in students]
+    progress = _batch_student_progress(students, db)
     progress.sort(key=lambda p: (p.xp, p.problems_solved, p.total_submissions), reverse=True)
 
     return TeacherOverview(
@@ -230,11 +303,18 @@ def teacher_overview(
 
 @router.get("/teacher/students", response_model=List[StudentProgress], tags=["Teacher Dashboard"])
 def teacher_student_roster(
+    course_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
-    _teacher: User = Depends(require_teacher),
+    current_user: User = Depends(require_teacher),
 ):
-    students = db.query(User).filter(User.role == "student").order_by(User.name).all()
-    return [_student_progress(s, db) for s in students]
+    allowed_sids = get_teacher_scoped_student_ids(db, current_user, course_id=course_id)
+    q = db.query(User).filter(User.role == "student")
+    if allowed_sids is not None:
+        if not allowed_sids:
+            return []
+        q = q.filter(User.id.in_(allowed_sids))
+    students = q.order_by(User.name).all()
+    return _batch_student_progress(students, db)
 
 
 @router.get("/student/overview", response_model=StudentOverview, tags=["Student Dashboard"])
@@ -244,11 +324,14 @@ def student_overview(
 ):
     import main as main_mod
 
-    me = _student_progress(current_user, db)
+    sync_all_overdue_penalties(db, student_id=current_user.id)
+    db.commit()
 
-    ranking = [_student_progress(s, db) for s in db.query(User).filter(User.role == "student").all()]
+    all_students = db.query(User).filter(User.role == "student").all()
+    ranking = _batch_student_progress(all_students, db)
     ranking.sort(key=lambda p: (p.xp, p.problems_solved, p.tests_completed), reverse=True)
     rank = next((idx for idx, p in enumerate(ranking, start=1) if p.user_id == current_user.id), None)
+    me = next((p for p in ranking if p.user_id == current_user.id), None) or _student_progress(current_user, db)
 
     my_assignments = (
         db.query(Assignment)
@@ -266,7 +349,7 @@ def student_overview(
     )[:8]
 
     tests = db.query(CodingTest).filter(CodingTest.archived_at.is_(None)).order_by(desc(CodingTest.created_at)).all()
-    test_responses = [main_mod._build_coding_test_response(t, current_user.id) for t in tests]
+    test_responses = [main_mod._build_coding_test_response(t, current_user.id, db=db) for t in tests]
     pending_tests = [t for t in test_responses if t.my_status not in COMPLETED_TEST_STATUSES][:5]
 
     recent = (
@@ -292,4 +375,91 @@ def student_overview(
         upcoming_deadlines=[main_mod._build_assignment_response(a, db=db, student_id=current_user.id) for a in sorted_assignments],
         pending_tests=pending_tests,
         recent_submissions=[main_mod._submission_to_response(s, db, include_details=False, is_teacher=False) for s in recent],
+    )
+
+
+
+# =========================================================
+# PHASE 2: STUDENT PERFORMANCE ANALYTICS
+# =========================================================
+
+@router.get("/student/analytics/summary", tags=["Student Analytics"])
+def get_student_analytics_summary(
+    period: str = Query("monthly", pattern="^(weekly|monthly|custom)$"),
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("student")),
+):
+    """Authenticated student's own weekly/monthly/custom performance analytics."""
+    return build_student_analytics(
+        db,
+        current_user,
+        period=period,
+        start_date=start_date,
+        end_date=end_date,
+        include_activity_records=True,
+    )
+
+
+# =========================================================
+# PHASE 3: TEACHER & CLASS PERFORMANCE ANALYTICS
+# =========================================================
+
+@router.get("/teacher/analytics/class", tags=["Teacher Analytics"])
+def get_teacher_class_analytics(
+    period: str = Query("monthly", pattern="^(weekly|monthly|custom)$"),
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    course_id: Optional[int] = Query(None),
+    student_id: Optional[int] = Query(None),
+    assignment_id: Optional[int] = Query(None),
+    practical_id: Optional[int] = Query(None),
+    coding_test_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_teacher),
+):
+    """Overall class (or course-scoped) performance analytics with strict course authorization."""
+    allowed_sids = get_teacher_scoped_student_ids(db, current_user, course_id=course_id)
+    if student_id is not None and allowed_sids is not None and student_id not in set(allowed_sids):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this student's analytics.")
+    return build_class_analytics(
+        db,
+        period=period,
+        start_date=start_date,
+        end_date=end_date,
+        student_id=student_id,
+        assignment_id=assignment_id,
+        practical_id=practical_id,
+        coding_test_id=coding_test_id,
+        course_id=course_id,
+        allowed_student_ids=allowed_sids,
+    )
+
+
+@router.get("/teacher/analytics/student/{student_id}", tags=["Teacher Analytics"])
+def get_teacher_student_analytics(
+    student_id: int,
+    period: str = Query("monthly", pattern="^(weekly|monthly|custom)$"),
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    course_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_teacher),
+):
+    """Detailed individual student performance analytics for teachers/admins (optionally course-scoped)."""
+    allowed_sids = get_teacher_scoped_student_ids(db, current_user, course_id=course_id)
+    if allowed_sids is not None and student_id not in set(allowed_sids):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this student's analytics.")
+    student = db.query(User).filter(User.id == student_id, User.role == "student").first()
+    if not student:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
+    return build_student_analytics(
+        db,
+        student,
+        period=period,
+        start_date=start_date,
+        end_date=end_date,
+        include_activity_records=True,
+        course_id=course_id,
     )

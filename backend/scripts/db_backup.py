@@ -1,34 +1,40 @@
 """
-CodeClan MySQL backup / restore / verify (Phase 8).
+CodeClan MySQL backup / verify / restore / drill-test (Phase 4 Production Hardening).
 
-Usage (from backend/, with the venv active):
-
-    python scripts/db_backup.py backup                  # -> BACKUP_DIR/codeclan-YYYYmmdd-HHMMSS.sql.gz
-    python scripts/db_backup.py verify  <file.sql.gz>   # integrity + sanity check (no DB writes)
+Usage (from backend/, with venv active):
+    python scripts/db_backup.py backup                     # -> BACKUP_DIR/codeclan-YYYYmmdd-HHMMSS.sql.gz (+ .sha256)
+    python scripts/db_backup.py verify  <file.sql.gz>      # SHA-256 + gzip CRC + table marker check (read-only)
+    python scripts/db_backup.py test-restore <file.sql.gz> # Restores into a TEMPORARY drill DB, verifies tables, drops drill DB
     python scripts/db_backup.py restore <file.sql.gz> [--yes] [--target-url URL]
 
 Configuration (environment or backend/.env):
-    DATABASE_URL          source / default restore target (never printed)
-    BACKUP_DIR            destination folder (default: <repo>/backups, which is git-ignored).
-                          Point it OUTSIDE the repo/containers, e.g. D:\\codeclan-backups
-    BACKUP_RETENTION      keep the newest N backups (default 14, 0 = keep all)
-    BACKUP_MODE           "local" (default, uses mysqldump/mysql on PATH) or
-                          "docker" (runs them inside the compose `mysql` container)
-    MYSQLDUMP_PATH / MYSQL_PATH   explicit binaries (Windows: C:\\Program Files\\MySQL\\MySQL Server 8.0\\bin\\...)
+    DATABASE_URL             source / default restore target (never printed)
+    BACKUP_DIR               destination folder OUTSIDE containers/repo (e.g. /var/backups/codeclan or D:\\codeclan-backups)
+    BACKUP_RETENTION         keep newest N backups (default 14, 0 = keep all)
+    BACKUP_MODE              "local" (mysqldump/mysql on PATH) or "docker" (runs inside compose mysql container)
+    BACKUP_COMPOSE_FILE      compose file for docker mode (default: docker-compose.yml; prod: docker-compose.prod.yml)
+    BACKUP_REMOTE_SYNC_CMD   optional provider-agnostic sync command, e.g. "rclone copy {file} remote:codeclan-backups/"
+    BACKUP_ALERT_WEBHOOK_URL optional webhook URL notified via JSON POST on backup failure
+    BACKUP_LOG_FILE          optional JSON-lines log file path for backup/restore audit trail
+    MYSQLDUMP_PATH / MYSQL_PATH   explicit binaries if not on PATH
 
-Security: the password is passed through the MYSQL_PWD environment variable of the child process,
-never on the command line, and is never logged. Backups contain password hashes - protect them.
+Security: MySQL passwords are passed strictly via child process MYSQL_PWD env var,
+never on command-line arguments and never printed to logs.
 """
 
 from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
+import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
-from datetime import datetime
+import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -37,15 +43,59 @@ from sqlalchemy.engine import make_url
 load_dotenv()
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-EXPECTED_TABLES = ("users", "problems", "submissions")
+EXPECTED_TABLES = ("users", "problems", "submissions", "courses", "course_memberships", "course_activities")
 DUMP_FLAGS = [
-    "--single-transaction", "--routines", "--triggers", "--events",
-    "--default-character-set=utf8mb4", "--set-gtid-purged=OFF", "--no-tablespaces",
+    "--single-transaction",
+    "--routines",
+    "--triggers",
+    "--events",
+    "--default-character-set=utf8mb4",
+    "--set-gtid-purged=OFF",
+    "--no-tablespaces",
 ]
 
 
 class BackupError(RuntimeError):
     pass
+
+
+def _log_event(event: str, status: str, detail: dict | None = None) -> None:
+    record = {
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "event": event,
+        "status": status,
+        **(detail or {}),
+    }
+    log_path = os.getenv("BACKUP_LOG_FILE", "").strip()
+    if log_path:
+        try:
+            p = Path(log_path).expanduser()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with p.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record) + "\n")
+        except OSError:
+            pass
+    if status == "error":
+        webhook = os.getenv("BACKUP_ALERT_WEBHOOK_URL", "").strip()
+        if webhook:
+            try:
+                req = urllib.request.Request(
+                    webhook,
+                    data=json.dumps({"text": f"[CodeClan Backup ERROR] {event}: {(detail or {}).get('error', '')}", **record}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                urllib.request.urlopen(req, timeout=5)
+            except Exception:
+                pass
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def _find_binary(name: str, env_key: str) -> str:
@@ -71,17 +121,23 @@ def _db_url(override: str | None = None):
     return url
 
 
-def _cmd_and_env(tool: str, url, extra: list[str]) -> tuple[list[str], dict]:
+def _cmd_and_env(tool: str, url, extra: list[str], as_root: bool = False) -> tuple[list[str], dict]:
     env = dict(os.environ)
-    env["MYSQL_PWD"] = url.password or ""
+    user = "root" if as_root else (url.username or "root")
+    pwd = (os.getenv("MYSQL_ROOT_PASSWORD") or url.password or "") if as_root else (url.password or "")
+    env["MYSQL_PWD"] = pwd
+
     if os.getenv("BACKUP_MODE", "local").lower() == "docker":
         service = os.getenv("BACKUP_DOCKER_SERVICE", "mysql")
-        cmd = ["docker", "compose", "exec", "-T", "-e", f"MYSQL_PWD={url.password or ''}", service,
-               tool, "-u", url.username or "root", *extra]
-        # NOTE: inside the container the host is localhost.
+        compose_file = os.getenv("BACKUP_COMPOSE_FILE", "docker-compose.yml")
+        cmd = [
+            "docker", "compose", "-f", str(REPO_ROOT / compose_file),
+            "exec", "-T", "-e", f"MYSQL_PWD={pwd}", service,
+            tool, "-u", user, *extra,
+        ]
         return cmd, env
     exe = _find_binary(tool, "MYSQLDUMP_PATH" if tool == "mysqldump" else "MYSQL_PATH")
-    cmd = [exe, "-h", url.host or "127.0.0.1", "-P", str(url.port or 3306), "-u", url.username or "root", *extra]
+    cmd = [exe, "-h", url.host or "127.0.0.1", "-P", str(url.port or 3306), "-u", user, *extra]
     return cmd, env
 
 
@@ -89,6 +145,16 @@ def backup_dir() -> Path:
     d = Path(os.getenv("BACKUP_DIR") or (REPO_ROOT / "backups")).expanduser()
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def _sync_remote(final: Path) -> None:
+    tmpl = os.getenv("BACKUP_REMOTE_SYNC_CMD", "").strip()
+    if not tmpl:
+        return
+    parts = [p.replace("{file}", str(final)) for p in shlex.split(tmpl)]
+    res = subprocess.run(parts, capture_output=True, text=True, check=False)
+    if res.returncode != 0:
+        raise BackupError(f"Remote backup sync failed (exit {res.returncode}): {res.stderr.strip()[:400]}")
 
 
 def do_backup() -> Path:
@@ -108,14 +174,22 @@ def do_backup() -> Path:
         raise BackupError(f"Could not start mysqldump: {exc}") from exc
     if rc != 0:
         partial.unlink(missing_ok=True)
-        # mysqldump may echo the command, but never the password (passed via env).
         raise BackupError(f"mysqldump failed (exit {rc}): {err.strip()[:500]}")
     partial.replace(final)
+
+    digest = _sha256_file(final)
+    sha_file = Path(f"{final}.sha256")
+    sha_file.write_text(f"{digest}  {final.name}\n", encoding="utf-8")
+
     problems = verify_file(final)
     if problems:
         final.rename(final.with_suffix(".gz.INVALID"))
+        sha_file.unlink(missing_ok=True)
         raise BackupError("Backup written but failed verification: " + "; ".join(problems))
+
+    _sync_remote(final)
     _apply_retention()
+    _log_event("backup", "success", {"file": str(final), "bytes": final.stat().st_size, "sha256": digest})
     return final
 
 
@@ -126,13 +200,22 @@ def _apply_retention() -> None:
     files = sorted(backup_dir().glob("codeclan-*.sql.gz"), key=lambda p: p.name, reverse=True)
     for old in files[keep:]:
         old.unlink(missing_ok=True)
+        Path(f"{old}.sha256").unlink(missing_ok=True)
 
 
 def verify_file(path: Path) -> list[str]:
-    """Return a list of problems (empty = OK). Reads the whole file; checks gzip CRC + dump markers."""
+    """Verify SHA-256 sidecar (if present), gzip CRC integrity, and core table markers."""
     problems: list[str] = []
     if not path.exists():
         return [f"{path} does not exist"]
+
+    sha_file = Path(f"{path}.sha256")
+    if sha_file.exists():
+        expected = sha_file.read_text(encoding="utf-8").strip().split()[0]
+        actual = _sha256_file(path)
+        if expected != actual:
+            problems.append(f"SHA-256 mismatch (expected {expected[:12]}..., got {actual[:12]}...)")
+
     text_seen = ""
     try:
         with gzip.open(path, "rt", encoding="utf-8", errors="replace") as fh:
@@ -147,13 +230,12 @@ def verify_file(path: Path) -> list[str]:
         problems.append("missing 'Dump completed' trailer (truncated dump?)")
     for t in EXPECTED_TABLES:
         if f"CREATE TABLE `{t}`" not in text_seen:
-            # tables may sit beyond the first 4 MB on huge DBs; only warn if the file is small
             if path.stat().st_size < (2 << 20):
                 problems.append(f"table `{t}` not found in dump")
     return problems
 
 
-def do_restore(path: Path, target_url: str | None, assume_yes: bool) -> None:
+def do_restore(path: Path, target_url: str | None, assume_yes: bool, as_root: bool = False) -> None:
     problems = verify_file(path)
     if problems:
         raise BackupError("Refusing to restore an unverified backup: " + "; ".join(problems))
@@ -162,14 +244,13 @@ def do_restore(path: Path, target_url: str | None, assume_yes: bool) -> None:
         print(f"This will OVERWRITE tables in database '{url.database}' on {url.host}:{url.port}.")
         if input("Type the database name to continue: ").strip() != url.database:
             raise BackupError("Restore cancelled.")
-    cmd, env = _cmd_and_env("mysql", url, ["--default-character-set=utf8mb4", url.database])
-    # NOTE: stream through Python - passing the GzipFile as stdin would hand mysql the RAW file descriptor.
+    cmd, env = _cmd_and_env("mysql", url, ["--default-character-set=utf8mb4", url.database], as_root=as_root)
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as proc:
         try:
             with gzip.open(path, "rb") as src:
                 shutil.copyfileobj(src, proc.stdin)
         except BrokenPipeError:
-            pass  # mysql exited early; its stderr explains why
+            pass
         finally:
             try:
                 proc.stdin.close()
@@ -179,14 +260,60 @@ def do_restore(path: Path, target_url: str | None, assume_yes: bool) -> None:
         rc = proc.wait()
     if rc != 0:
         raise BackupError(f"mysql restore failed (exit {rc}): {err[:500]}")
+    _log_event("restore", "success", {"file": str(path), "database": url.database})
+
+
+def do_test_restore(path: Path) -> dict[str, int]:
+    """
+    Safely test backup restoration against an isolated temporary database
+    (`codeclan_restore_drill_<stamp>`), verify core tables & row counts,
+    and drop the temporary database without touching the real CodeClan DB.
+    """
+    problems = verify_file(path)
+    if problems:
+        raise BackupError("Backup failed pre-restore verification: " + "; ".join(problems))
+
+    base_url = _db_url()
+    drill_db = f"codeclan_restore_drill_{datetime.now().strftime('%Y%m%d%H%M%S')}"
+    drill_url = base_url.set(database=drill_db)
+
+    def _run_sql(sql: str, db_name: str | None = None) -> str:
+        extra = ["-N", "-B", "-e", sql]
+        if db_name:
+            extra = [db_name, *extra]
+        cmd, env = _cmd_and_env("mysql", base_url, extra, as_root=True)
+        res = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        if res.returncode != 0:
+            raise BackupError(f"MySQL drill command failed: {res.stderr.strip()[:400]}")
+        return res.stdout.strip()
+
+    _run_sql(f"CREATE DATABASE `{drill_db}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;")
+    try:
+        do_restore(path, str(drill_url.render_as_string(hide_password=False)), assume_yes=True, as_root=True)
+        counts: dict[str, int] = {}
+        for tbl in ("users", "courses", "problems", "submissions"):
+            out = _run_sql(f"SELECT COUNT(*) FROM `{tbl}`;", db_name=drill_db)
+            counts[tbl] = int(out.splitlines()[-1].strip())
+        _log_event("test_restore", "success", {"file": str(path), "drill_db": drill_db, "row_counts": counts})
+        return counts
+    finally:
+        try:
+            _run_sql(f"DROP DATABASE IF EXISTS `{drill_db}`;")
+        except Exception:
+            pass
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("backup")
-    v = sub.add_parser("verify"); v.add_argument("file")
-    r = sub.add_parser("restore"); r.add_argument("file"); r.add_argument("--yes", action="store_true")
+    v = sub.add_parser("verify")
+    v.add_argument("file")
+    tr = sub.add_parser("test-restore")
+    tr.add_argument("file")
+    r = sub.add_parser("restore")
+    r.add_argument("file")
+    r.add_argument("--yes", action="store_true")
     r.add_argument("--target-url", help="Restore into a different database (recommended for drills).")
     a = p.parse_args(argv)
     try:
@@ -196,12 +323,17 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "verify":
             probs = verify_file(Path(a.file))
             if probs:
-                print("INVALID: " + "; ".join(probs)); return 2
+                print("INVALID: " + "; ".join(probs))
+                return 2
             print("OK backup verified.")
+        elif a.cmd == "test-restore":
+            counts = do_test_restore(Path(a.file))
+            print(f"OK test-restore drill passed & cleaned up. Verified table counts: {json.dumps(counts)}")
         else:
             do_restore(Path(a.file), a.target_url, a.yes)
             print("OK restore complete.")
     except BackupError as exc:
+        _log_event(a.cmd, "error", {"error": str(exc)})
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     return 0

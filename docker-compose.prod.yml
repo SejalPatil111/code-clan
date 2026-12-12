@@ -47,6 +47,25 @@ services:
       retries: 10
       start_period: 40s
 
+  redis:
+    image: redis:7-alpine
+    restart: always
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redis_data:/data
+    networks:
+      - backend_net
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
   sandbox:
     build:
       context: ./backend/sandbox
@@ -141,7 +160,9 @@ services:
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
       GRADER_INTERNAL_TOKEN: ${GRADER_INTERNAL_TOKEN:?Set GRADER_INTERNAL_TOKEN in .env (>=32 random chars, different from SECRET_KEY)}
       TOKEN_TTL_SECONDS: ${TOKEN_TTL_SECONDS:-28800}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+      CORS_ORIGINS: ${CORS_ORIGINS:?Set explicit https:// CORS_ORIGINS in .env}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-https://${DOMAIN:-localhost}}
       # Backend is reachable only through the nginx frontend (which overwrites X-Forwarded-For),
       # so the client IP used by rate limiting/audit logs is taken from that header.
       TRUST_PROXY_HEADERS: "true"
@@ -151,8 +172,22 @@ services:
       EXECUTION_ENV: "production"
       GRADER_URL: http://grader:8090
       INLINE_GRADING_FALLBACK: "false"
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REPORT_STORAGE_DIR: /var/lib/codeclan/reports
+      REPORT_JOB_TTL_SECONDS: ${REPORT_JOB_TTL_SECONDS:-1800}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-CodeClan <no-reply@codeclan.local>}
+      SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
+      SMTP_USE_SSL: ${SMTP_USE_SSL:-false}
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    volumes:
+      - report_tmp:/var/lib/codeclan/reports
     networks:
       - frontend_net
       - backend_net
@@ -166,8 +201,46 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
+      redis:
+        condition: service_healthy
       grader:
         condition: service_healthy
+
+  report-worker:
+    build:
+      context: ./backend
+    restart: always
+    command: ["python", "-m", "app.services.report_worker"]
+    environment:
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER:-codeclan_user}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE:-codeclan}?charset=utf8mb4
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
+      EXECUTION_ENV: "production"
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REPORT_STORAGE_DIR: /var/lib/codeclan/reports
+      REPORT_JOB_TTL_SECONDS: ${REPORT_JOB_TTL_SECONDS:-1800}
+      SQL_ECHO: "false"
+    volumes:
+      - report_tmp:/var/lib/codeclan/reports
+    networks:
+      - backend_net
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768M
 
   # Production frontend: static React build served by unprivileged nginx (no Vite dev server).
   # nginx proxies /api/ to the backend, so the browser talks to a single origin.
@@ -201,9 +274,11 @@ services:
     restart: always
     environment:
       DOMAIN: ${DOMAIN:-localhost}
+      ACME_EMAIL: ${ACME_EMAIL:-}
     ports:
       - "80:80"
       - "443:443"
+      - "443:443/udp"
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -231,5 +306,7 @@ networks:
 
 volumes:
   mysql_data:
+  redis_data:
+  report_tmp:
   caddy_data:
   caddy_config:

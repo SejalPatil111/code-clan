@@ -564,3 +564,499 @@ export function fetchTeacherProctoringOverview() {
     errorMessage: "Failed to load proctoring overview",
   });
 }
+
+
+// =========================================================
+// DEADLINE PENALTY SYSTEM
+// =========================================================
+
+export function fetchActivityPenaltySettings(activityType, activityId) {
+  return request(`/activities/${activityType}/${activityId}/penalty-settings`, {
+    errorMessage: "Failed to load penalty settings",
+  });
+}
+
+export function updateActivityPenaltySettings(activityType, activityId, payload) {
+  return request(`/activities/${activityType}/${activityId}/penalty-settings`, {
+    method: "PUT",
+    body: payload,
+    errorMessage: "Failed to update penalty settings",
+  });
+}
+
+export function fetchActivityPenalties(activityType, activityId) {
+  return request(`/activities/${activityType}/${activityId}/penalties`, {
+    errorMessage: "Failed to load activity penalties",
+  });
+}
+
+export function fetchStudentPenalties({ studentId = null, includeCleared = false } = {}) {
+  return request(
+    withQuery("/student/penalties", {
+      student_id: studentId,
+      include_cleared: includeCleared ? "true" : undefined,
+    }),
+    { errorMessage: "Failed to load penalties" }
+  );
+}
+
+export function excuseStudentPenalty(penaltyId, reason = "") {
+  return request(`/penalties/${penaltyId}/excuse`, {
+    method: "POST",
+    body: { reason: reason || null },
+    errorMessage: "Failed to excuse penalty",
+  });
+}
+
+export function unexcuseStudentPenalty(penaltyId) {
+  return request(`/penalties/${penaltyId}/unexcuse`, {
+    method: "POST",
+    errorMessage: "Failed to restore penalty",
+  });
+}
+
+export function fetchPenaltyEvents(penaltyId) {
+  return request(`/penalties/${penaltyId}/events`, {
+    errorMessage: "Failed to load penalty history",
+  });
+}
+
+export function syncAllPenalties() {
+  return request("/penalties/sync", {
+    method: "POST",
+    errorMessage: "Failed to synchronize penalties",
+  });
+}
+
+// =========================================================
+// PERFORMANCE ANALYTICS (STUDENT & TEACHER)
+// =========================================================
+
+export function fetchStudentAnalytics({ period = "monthly", startDate = "", endDate = "" } = {}) {
+  return request(
+    withQuery("/student/analytics/summary", {
+      period,
+      start_date: startDate || undefined,
+      end_date: endDate || undefined,
+    }),
+    { errorMessage: "Failed to load student performance analytics" }
+  );
+}
+
+export function fetchTeacherClassAnalytics({
+  period = "monthly",
+  startDate = "",
+  endDate = "",
+  courseId = "",
+  studentId = "",
+  assignmentId = "",
+  practicalId = "",
+  codingTestId = "",
+} = {}) {
+  return request(
+    withQuery("/teacher/analytics/class", {
+      period,
+      start_date: startDate || undefined,
+      end_date: endDate || undefined,
+      course_id: courseId || undefined,
+      student_id: studentId || undefined,
+      assignment_id: assignmentId || undefined,
+      practical_id: practicalId || undefined,
+      coding_test_id: codingTestId || undefined,
+    }),
+    { errorMessage: "Failed to load class performance analytics" }
+  );
+}
+
+export function fetchTeacherStudentAnalytics(studentId, { period = "monthly", startDate = "", endDate = "" } = {}) {
+  return request(
+    withQuery(`/teacher/analytics/student/${studentId}`, {
+      period,
+      start_date: startDate || undefined,
+      end_date: endDate || undefined,
+    }),
+    { errorMessage: "Failed to load individual student analytics" }
+  );
+}
+
+// =========================================================
+// REPORT EXPORT (EXCEL, CSV, PDF, WORD)
+// =========================================================
+
+export async function downloadTeacherReport({
+  category,
+  format = "xlsx",
+  courseId = "",
+  studentId = "",
+  period = "monthly",
+  startDate = "",
+  endDate = "",
+  assignmentId = "",
+  practicalId = "",
+  codingTestId = "",
+  activityType = "",
+  submissionStatus = "",
+  includeCharts = true,
+}) {
+  const path = withQuery("/teacher/reports/export", {
+    category,
+    format,
+    course_id: courseId || undefined,
+    student_id: studentId || undefined,
+    period,
+    start_date: startDate || undefined,
+    end_date: endDate || undefined,
+    assignment_id: assignmentId || undefined,
+    practical_id: practicalId || undefined,
+    coding_test_id: codingTestId || undefined,
+    activity_type: activityType || undefined,
+    submission_status: submissionStatus || undefined,
+    include_charts: includeCharts ? "true" : "false",
+  });
+
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: "GET",
+    credentials: "same-origin",
+  });
+
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    if (res.status === 401 && unauthorizedHandler) unauthorizedHandler();
+    throw new Error(errorData.detail || "Failed to export report");
+  }
+
+  const blob = await res.blob();
+  const disp = res.headers.get("Content-Disposition") || "";
+  const match = disp.match(/filename="?([^"]+)"?/i);
+  const filename = match ? match[1] : `codeclan_${category}.${format}`;
+
+  const url = window.URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.URL.revokeObjectURL(url);
+  return filename;
+}
+
+
+// =========================================================
+// COURSE & CLASS MANAGEMENT SYSTEM
+// =========================================================
+
+export function fetchCourses({ status = "active", search = "", department = "", academicYear = "" } = {}) {
+  return request(
+    withQuery("/courses", {
+      status,
+      search: search || undefined,
+      department: department || undefined,
+      academic_year: academicYear || undefined,
+    }),
+    { errorMessage: "Failed to load courses" }
+  );
+}
+
+export function createCourse(payload) {
+  return request("/courses", { method: "POST", body: payload, errorMessage: "Failed to create course" });
+}
+
+export function fetchCourseDetail(courseId) {
+  return request(`/courses/${courseId}`, { errorMessage: "Failed to load course details" });
+}
+
+export function updateCourse(courseId, payload) {
+  return request(`/courses/${courseId}`, { method: "PATCH", body: payload, errorMessage: "Failed to update course" });
+}
+
+export function archiveCourse(courseId) {
+  return request(`/courses/${courseId}`, { method: "DELETE", errorMessage: "Failed to archive course" });
+}
+
+export function regenerateCourseJoinCode(courseId) {
+  return request(`/courses/${courseId}/regenerate-join-code`, {
+    method: "POST",
+    errorMessage: "Failed to regenerate join code",
+  });
+}
+
+export function joinCourseByCode(joinCode) {
+  return request("/courses/join", {
+    method: "POST",
+    body: { join_code: joinCode },
+    errorMessage: "Failed to join course",
+  });
+}
+
+export function fetchCourseTeachers(courseId) {
+  return request(`/courses/${courseId}/teachers`, { errorMessage: "Failed to load course teachers" });
+}
+
+export function addCourseTeacher(courseId, payload) {
+  return request(`/courses/${courseId}/teachers`, {
+    method: "POST",
+    body: payload,
+    errorMessage: "Failed to add teacher to course",
+  });
+}
+
+export function updateCourseTeacherRole(courseId, userId, teacherRole) {
+  return request(`/courses/${courseId}/teachers/${userId}`, {
+    method: "PATCH",
+    body: { teacher_role: teacherRole },
+    errorMessage: "Failed to update teacher role",
+  });
+}
+
+export function removeCourseTeacher(courseId, userId) {
+  return request(`/courses/${courseId}/teachers/${userId}`, {
+    method: "DELETE",
+    errorMessage: "Failed to remove teacher",
+  });
+}
+
+export function transferCourseOwnership(courseId, newOwnerId) {
+  return request(`/courses/${courseId}/transfer-ownership`, {
+    method: "POST",
+    body: { new_owner_id: newOwnerId },
+    errorMessage: "Failed to transfer course ownership",
+  });
+}
+
+export function fetchCourseStudents(courseId, { search = "", includeInactive = false } = {}) {
+  return request(
+    withQuery(`/courses/${courseId}/students`, {
+      search: search || undefined,
+      include_inactive: includeInactive ? "true" : undefined,
+    }),
+    { errorMessage: "Failed to load enrolled students" }
+  );
+}
+
+export function fetchAvailableCourseStudents(courseId, search = "") {
+  return request(
+    withQuery(`/courses/${courseId}/available-students`, { search: search || undefined }),
+    { errorMessage: "Failed to search students" }
+  );
+}
+
+export function enrollCourseStudents(courseId, studentIds) {
+  return request(`/courses/${courseId}/students`, {
+    method: "POST",
+    body: { student_ids: studentIds },
+    errorMessage: "Failed to enroll students",
+  });
+}
+
+export function importCourseStudentsFile(courseId, filename, contentB64) {
+  return request(`/courses/${courseId}/students/import`, {
+    method: "POST",
+    body: { filename, content_b64: contentB64 },
+    errorMessage: "Failed to import students",
+  });
+}
+
+export function removeCourseStudent(courseId, studentId) {
+  return request(`/courses/${courseId}/students/${studentId}`, {
+    method: "DELETE",
+    errorMessage: "Failed to remove student",
+  });
+}
+
+export function transferCourseStudent(courseId, studentId, targetCourseId) {
+  return request(`/courses/${courseId}/students/${studentId}/transfer`, {
+    method: "POST",
+    body: { target_course_id: targetCourseId },
+    errorMessage: "Failed to transfer student",
+  });
+}
+
+export function fetchCourseActivities(courseId) {
+  return request(`/courses/${courseId}/activities`, { errorMessage: "Failed to load course activities" });
+}
+
+export function attachCourseActivity(courseId, activityType, activityId) {
+  return request(`/courses/${courseId}/activities`, {
+    method: "POST",
+    body: { activity_type: activityType, activity_id: activityId },
+    errorMessage: "Failed to assign activity to course",
+  });
+}
+
+export function detachCourseActivity(courseId, activityType, activityId) {
+  return request(`/courses/${courseId}/activities/${activityType}/${activityId}`, {
+    method: "DELETE",
+    errorMessage: "Failed to remove activity from course",
+  });
+}
+
+export function fetchCourseLeaderboard(courseId, period = "overall") {
+  return request(withQuery(`/courses/${courseId}/leaderboard`, { period }), {
+    errorMessage: "Failed to load course leaderboard",
+  });
+}
+
+export function fetchCourseAnalytics(courseId, { period = "monthly", startDate = "", endDate = "" } = {}) {
+  return request(
+    withQuery(`/courses/${courseId}/analytics`, {
+      period,
+      start_date: startDate || undefined,
+      end_date: endDate || undefined,
+    }),
+    { errorMessage: "Failed to load course analytics" }
+  );
+}
+
+export function fetchCourseStudentAnalytics(courseId, studentId, { period = "monthly", startDate = "", endDate = "" } = {}) {
+  return request(
+    withQuery(`/courses/${courseId}/analytics/student/${studentId}`, {
+      period,
+      start_date: startDate || undefined,
+      end_date: endDate || undefined,
+    }),
+    { errorMessage: "Failed to load student course analytics" }
+  );
+}
+
+export function fetchMyCourseAnalytics(courseId, { period = "monthly", startDate = "", endDate = "" } = {}) {
+  return request(
+    withQuery(`/courses/${courseId}/my-analytics`, {
+      period,
+      start_date: startDate || undefined,
+      end_date: endDate || undefined,
+    }),
+    { errorMessage: "Failed to load your course analytics" }
+  );
+}
+
+export async function downloadCourseReport(
+  courseId,
+  {
+    category,
+    format = "xlsx",
+    studentId = "",
+    period = "monthly",
+    startDate = "",
+    endDate = "",
+    activityType = "",
+    submissionStatus = "",
+    includeCharts = true,
+  }
+) {
+  const path = withQuery(`/courses/${courseId}/reports/export`, {
+    category,
+    format,
+    student_id: studentId || undefined,
+    period,
+    start_date: startDate || undefined,
+    end_date: endDate || undefined,
+    activity_type: activityType || undefined,
+    submission_status: submissionStatus || undefined,
+    include_charts: includeCharts ? "true" : "false",
+  });
+
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: "GET",
+    credentials: "same-origin",
+  });
+
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    if (res.status === 401 && unauthorizedHandler) unauthorizedHandler();
+    throw new Error(errorData.detail || "Failed to export course report");
+  }
+
+  const blob = await res.blob();
+  const disp = res.headers.get("Content-Disposition") || "";
+  const match = disp.match(/filename="?([^"]+)"?/i);
+  const filename = match ? match[1] : `codeclan_course_${courseId}_${category}.${format}`;
+
+  const url = window.URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.URL.revokeObjectURL(url);
+  return filename;
+}
+
+// =========================================================
+// PHASE 2: ASYNC REDIS-BACKED REPORT GENERATION JOBS
+// =========================================================
+
+export function createReportJob({
+  category,
+  format = "xlsx",
+  courseId = null,
+  studentId = "",
+  period = "monthly",
+  startDate = "",
+  endDate = "",
+  activityType = "",
+  submissionStatus = "",
+  includeCharts = true,
+}) {
+  return request("/teacher/reports/jobs", {
+    method: "POST",
+    body: {
+      category,
+      format,
+      course_id: courseId ? Number(courseId) : null,
+      student_id: studentId ? Number(studentId) : null,
+      period,
+      start_date: startDate || null,
+      end_date: endDate || null,
+      activity_type: activityType || null,
+      submission_status: submissionStatus || null,
+      include_charts: Boolean(includeCharts),
+    },
+    errorMessage: "Failed to queue report generation job",
+  });
+}
+
+export function fetchReportJobs() {
+  return request("/teacher/reports/jobs", {
+    errorMessage: "Failed to load report jobs",
+  });
+}
+
+export function fetchReportJobStatus(jobId) {
+  return request(`/teacher/reports/jobs/${encodeURIComponent(jobId)}`, {
+    errorMessage: "Failed to check report job status",
+  });
+}
+
+export function cancelReportJob(jobId) {
+  return request(`/teacher/reports/jobs/${encodeURIComponent(jobId)}`, {
+    method: "DELETE",
+    errorMessage: "Failed to cancel report job",
+  });
+}
+
+export async function downloadReportJobFile(jobId, fallbackFilename = "codeclan_report") {
+  const res = await fetch(`${API_BASE}/teacher/reports/jobs/${encodeURIComponent(jobId)}/download`, {
+    method: "GET",
+    credentials: "same-origin",
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    if (res.status === 401 && unauthorizedHandler) unauthorizedHandler();
+    throw new Error(errorData.detail || "Failed to download generated report");
+  }
+  const blob = await res.blob();
+  const disp = res.headers.get("Content-Disposition") || "";
+  const match = disp.match(/filename="?([^"]+)"?/i);
+  const filename = match ? match[1] : fallbackFilename;
+  const url = window.URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.URL.revokeObjectURL(url);
+  return filename;
+}

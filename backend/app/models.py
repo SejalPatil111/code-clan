@@ -8,6 +8,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Index,
+    UniqueConstraint,
 )
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from sqlalchemy.sql import func
@@ -955,3 +956,202 @@ class MentorMessage(Base):
     conversation = relationship("MentorConversation", back_populates="messages")
 
     __table_args__ = (Index("ix_mentor_msg_conv", "conversation_id"), Index("ix_mentor_msg_role_time", "role", "created_at"))
+
+
+
+# =========================================================
+# DEADLINE PENALTIES (per-activity policy, per-student record, history)
+# =========================================================
+
+class PenaltyPolicy(Base):
+    """
+    Deadline & penalty configuration for ONE activity (assignment, practical or coding test).
+
+    No row (or enabled=False) means the activity behaves exactly as before: no deductions and no
+    extra submission cut-off. Teachers configure this while creating or editing an activity.
+    """
+    __tablename__ = "penalty_policies"
+
+    id = Column(Integer, primary_key=True, index=True)
+    activity_type = Column(String(20), nullable=False)  # assignment | practical | coding_test
+    activity_id = Column(Integer, nullable=False)
+    enabled = Column(Boolean, nullable=False, default=False, server_default="0")
+    grace_minutes = Column(Integer, nullable=False, default=0, server_default="0")
+    penalty_percent = Column(Float, nullable=False, default=5.0, server_default="5")  # per period
+    period_hours = Column(Float, nullable=False, default=24.0, server_default="24")
+    max_penalty_percent = Column(Float, nullable=False, default=25.0, server_default="25")
+    xp_penalty_per_period = Column(Integer, nullable=False, default=0, server_default="0")
+    max_xp_penalty = Column(Integer, nullable=False, default=0, server_default="0")  # 0 = no cap
+    missed_xp_penalty = Column(Integer, nullable=False, default=0, server_default="0")
+    allow_late_submission = Column(Boolean, nullable=False, default=True, server_default="1")
+    final_deadline = Column(DateTime, nullable=True)  # hard cut-off for late work (None = no cut-off)
+    updated_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("activity_type", "activity_id", name="uq_penalty_policy_activity"),
+    )
+
+
+class StudentPenalty(Base):
+    """
+    The penalty applied to ONE student for ONE activity. The unique key makes duplicate penalties
+    (and therefore duplicate XP deductions) impossible. Original marks are never modified: they are
+    copied here next to the penalty and the resulting final marks.
+    """
+    __tablename__ = "student_penalties"
+
+    id = Column(Integer, primary_key=True, index=True)
+    activity_type = Column(String(20), nullable=False)
+    activity_id = Column(Integer, nullable=False)
+    student_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    policy_id = Column(Integer, ForeignKey("penalty_policies.id"), nullable=True)
+    status = Column(String(20), nullable=False)  # late | missed | cleared
+    deadline = Column(DateTime, nullable=True)
+    submitted_at = Column(DateTime, nullable=True)
+    effective_at = Column(DateTime, nullable=True)  # when the penalty took effect (submission or cut-off)
+    late_minutes = Column(Integer, nullable=False, default=0, server_default="0")
+    periods_late = Column(Integer, nullable=False, default=0, server_default="0")
+    penalty_percent = Column(Float, nullable=False, default=0.0, server_default="0")
+    original_marks = Column(Float, nullable=True)
+    penalty_marks = Column(Float, nullable=False, default=0.0, server_default="0")
+    final_marks = Column(Float, nullable=True)
+    max_marks = Column(Float, nullable=True)
+    xp_deduction = Column(Integer, nullable=False, default=0, server_default="0")
+    excused = Column(Boolean, nullable=False, default=False, server_default="0")
+    excused_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    excused_at = Column(DateTime, nullable=True)
+    excuse_reason = Column(String(255), nullable=True)
+    first_applied_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    events = relationship(
+        "PenaltyEvent",
+        back_populates="penalty",
+        cascade="all, delete-orphan",
+        order_by="PenaltyEvent.id",
+    )
+
+    __table_args__ = (
+        UniqueConstraint("activity_type", "activity_id", "student_id", name="uq_student_penalty_activity_student"),
+        Index("ix_student_penalty_student", "student_id"),
+        Index("ix_student_penalty_activity", "activity_type", "activity_id"),
+    )
+
+
+class PenaltyEvent(Base):
+    """Append-only history of every change to a StudentPenalty (transparency / audit)."""
+    __tablename__ = "penalty_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    student_penalty_id = Column(Integer, ForeignKey("student_penalties.id", ondelete="CASCADE"), nullable=False)
+    event_type = Column(String(20), nullable=False)  # applied | recalculated | cleared | excused | unexcused
+    actor_id = Column(Integer, ForeignKey("users.id"), nullable=True)  # None = automatic
+    detail = Column(Text, nullable=True)  # JSON snapshot
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+
+    penalty = relationship("StudentPenalty", back_populates="events")
+
+    __table_args__ = (Index("ix_penalty_event_penalty", "student_penalty_id"),)
+
+
+
+# =========================================================
+# COURSES / CLANS (Course & Class Management System)
+# =========================================================
+
+class Course(Base):
+    """
+    A teacher-managed course / academic class / student clan (e.g. 'Third Year AI & DS - Div A').
+    Supports multiple authorized teachers (owner / editor / viewer), enrolled students,
+    activity mappings, course-scoped XP/leaderboards, analytics, and report exports.
+    """
+    __tablename__ = "courses"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(200), nullable=False)
+    academic_year = Column(String(60), nullable=False, default="Custom")  # First Year | Second Year | Third Year | Fourth Year | Custom
+    department = Column(String(120), nullable=False, default="General")
+    division = Column(String(40), nullable=True)  # A, B, C, or custom
+    semester = Column(String(40), nullable=True)
+    batch = Column(String(60), nullable=True)
+    academic_session = Column(String(40), nullable=True)  # e.g. 2026-2027
+    description = Column(Text, nullable=True)
+    join_code = Column(String(32), unique=True, nullable=True, index=True)
+    status = Column(String(20), nullable=False, default="active", server_default="active")  # active | archived
+    is_legacy = Column(Boolean, nullable=False, default=False, server_default="0")
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    creator = relationship("User", foreign_keys=[created_by])
+    owner = relationship("User", foreign_keys=[owner_id])
+    memberships = relationship(
+        "CourseMembership",
+        back_populates="course",
+        cascade="all, delete-orphan",
+    )
+    activities = relationship(
+        "CourseActivity",
+        back_populates="course",
+        cascade="all, delete-orphan",
+    )
+
+    __table_args__ = (
+        Index("ix_courses_status", "status"),
+        Index("ix_courses_owner", "owner_id"),
+        Index("ix_courses_dept_year", "department", "academic_year"),
+    )
+
+
+class CourseMembership(Base):
+    """
+    Enrolls a user (student or teacher) in a Course without duplicating user accounts.
+    Unique constraint on (course_id, user_id) prevents duplicate enrollments.
+    """
+    __tablename__ = "course_memberships"
+
+    id = Column(Integer, primary_key=True, index=True)
+    course_id = Column(Integer, ForeignKey("courses.id", ondelete="CASCADE"), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    role = Column(String(20), nullable=False, default="student")  # student | teacher
+    # For teachers: owner | editor | viewer. Null for students.
+    teacher_role = Column(String(20), nullable=True)
+    enrollment_status = Column(String(20), nullable=False, default="active", server_default="active")  # active | removed | transferred
+    joined_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    course = relationship("Course", back_populates="memberships")
+    user = relationship("User")
+
+    __table_args__ = (
+        UniqueConstraint("course_id", "user_id", name="uq_course_membership_course_user"),
+        Index("ix_course_mem_course_role_status", "course_id", "role", "enrollment_status"),
+        Index("ix_course_mem_user", "user_id"),
+    )
+
+
+class CourseActivity(Base):
+    """
+    Maps an existing academic activity (problem, assignment, practical, coding_test) to a Course
+    without duplicating the activity itself.
+    """
+    __tablename__ = "course_activities"
+
+    id = Column(Integer, primary_key=True, index=True)
+    course_id = Column(Integer, ForeignKey("courses.id", ondelete="CASCADE"), nullable=False)
+    activity_type = Column(String(20), nullable=False)  # problem | assignment | practical | coding_test
+    activity_id = Column(Integer, nullable=False)
+    assigned_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    assigned_at = Column(DateTime, server_default=func.now(), nullable=False)
+    deadline_override = Column(DateTime, nullable=True)
+
+    course = relationship("Course", back_populates="activities")
+
+    __table_args__ = (
+        UniqueConstraint("course_id", "activity_type", "activity_id", name="uq_course_activity_mapping"),
+        Index("ix_course_act_course", "course_id"),
+        Index("ix_course_act_lookup", "activity_type", "activity_id"),
+    )

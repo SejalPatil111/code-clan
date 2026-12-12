@@ -155,7 +155,7 @@ upgrade_database()
 _docs_on = api_docs_enabled()
 app = FastAPI(
     title="Code Clan API",
-    description="Backend API for Code Clan â€” Collaborative Coding & Learning Platform",
+    description="Backend API for Code Clan — Collaborative Coding & Learning Platform",
     version="2.0.0",
     # Interactive docs/schema are disabled in production unless ENABLE_API_DOCS=true.
     docs_url="/docs" if _docs_on else None,
@@ -186,14 +186,33 @@ async def _add_security_headers(request: Request, call_next):
 from app.routers import admin_users as _admin_users_router
 from app.routers import ai_mentor as _ai_mentor_router
 from app.routers import analytics as _analytics_router
+from app.routers import courses as _courses_router
+from app.routers import penalties as _penalties_router
 from app.routers import proctoring as _proctoring_router
+from app.routers import reports as _reports_router
 from app.routers import teacher_crud as _teacher_crud_router
 from app.routers.analytics import compute_student_xp_and_stats as _compute_student_xp_and_stats
+from app.services.courses import (
+    attach_activity_to_courses as _attach_activity_to_courses,
+    is_coding_test_visible_to_student as _is_coding_test_visible_to_student,
+)
+from app.services.penalties import (
+    check_late_submission_allowed as _check_late_submission_allowed,
+    get_policy as _get_penalty_policy,
+    policy_to_dict as _penalty_policy_to_dict,
+    serialize_student_penalty as _serialize_student_penalty,
+    sync_activity_penalties as _sync_activity_penalties,
+    upsert_policy as _upsert_penalty_policy,
+)
+from app.models import StudentPenalty
 
 app.include_router(_admin_users_router.router)
 app.include_router(_teacher_crud_router.router)
 app.include_router(_ai_mentor_router.router)
 app.include_router(_proctoring_router.router)
+app.include_router(_penalties_router.router)
+app.include_router(_courses_router.router)
+app.include_router(_reports_router.router)
 app.include_router(_analytics_router.router)
 
 # Rate limiting state for /submissions/run-samples (per user_id, sliding 60s window; Redis-backed if configured)
@@ -1576,6 +1595,10 @@ def _validate_submission_context(
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This assignment is not assigned to you.")
         if a.problems and problem.id not in {ap.problem_id for ap in a.problems}:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Problem is not part of this assignment.")
+        if not actor_is_staff:
+            allowed, reason = _check_late_submission_allowed(db, "assignment", a.id, a.deadline)
+            if not allowed:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=reason)
 
     elif sub.submission_type == "coding_test":
         t = db.query(CodingTest).filter(CodingTest.id == sub.coding_test_id).first()
@@ -1584,10 +1607,20 @@ def _validate_submission_context(
         if problem.id not in {ctp.problem_id for ctp in t.problems}:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Problem is not part of this coding test.")
         if not actor_is_staff:
+            if not _is_coding_test_visible_to_student(db, t.id, target_user_id):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This coding test is not assigned to your enrolled courses.")
             now = datetime.utcnow()
             start, end = _as_naive_utc(t.start_time), _as_naive_utc(t.end_time)
-            if (start and now < start) or (end and now > end + timedelta(seconds=SUBMISSION_END_GRACE_SECONDS)):
+            if start and now < start:
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This coding test is not currently open.")
+            if end and now > end + timedelta(seconds=SUBMISSION_END_GRACE_SECONDS):
+                pol = _get_penalty_policy(db, "coding_test", t.id)
+                if pol and pol.enabled and pol.allow_late_submission:
+                    allowed, reason = _check_late_submission_allowed(db, "coding_test", t.id, end, now=now)
+                    if not allowed:
+                        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=reason)
+                else:
+                    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This coding test is not currently open.")
 
     elif sub.submission_type == "practical":
         prac = db.query(AcademicPractical).filter(AcademicPractical.id == sub.practical_id).first()
@@ -1606,6 +1639,9 @@ def _validate_submission_context(
             )
             if not assigned:
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This practical is not assigned to you.")
+            allowed, reason = _check_late_submission_allowed(db, "practical", prac.id, prac.deadline)
+            if not allowed:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=reason)
 
 
 @app.post("/submissions", response_model=SubmissionResponse, status_code=status.HTTP_201_CREATED, tags=["Submissions"])
@@ -1753,6 +1789,13 @@ def create_submission(
                     submission_id=new_sub.id,
                 )
                 db.add(ps_rec)
+
+    if sub.submission_type == "assignment" and sub.assignment_id:
+        _sync_activity_penalties(db, "assignment", sub.assignment_id, student_id=target_user_id)
+    elif sub.submission_type == "practical" and sub.practical_id:
+        _sync_activity_penalties(db, "practical", sub.practical_id, student_id=target_user_id)
+    elif sub.submission_type == "coding_test" and sub.coding_test_id:
+        _sync_activity_penalties(db, "coding_test", sub.coding_test_id, student_id=target_user_id)
 
     db.commit()
     db.refresh(new_sub)
@@ -2232,6 +2275,25 @@ def _build_assignment_response(
         }
     )
 
+    pol_dict = None
+    my_pen_dict = None
+    if db is not None:
+        pol = _get_penalty_policy(db, "assignment", a.id)
+        pol_dict = _penalty_policy_to_dict(pol, "assignment", a.id)
+        if student_id is not None:
+            sp = (
+                db.query(StudentPenalty)
+                .filter(
+                    StudentPenalty.activity_type == "assignment",
+                    StudentPenalty.activity_id == a.id,
+                    StudentPenalty.student_id == student_id,
+                    StudentPenalty.status != "cleared",
+                )
+                .first()
+            )
+            if sp:
+                my_pen_dict = _serialize_student_penalty(sp, activity_title=a.title)
+
     return AssignmentResponse(
         id=a.id,
         title=a.title,
@@ -2250,6 +2312,8 @@ def _build_assignment_response(
         total_problems_count=my_info["total_problems_count"],
         progress_text=my_info["progress_text"],
         my_submitted_at=my_info["my_submitted_at"],
+        penalty_policy=pol_dict,
+        my_penalty=my_pen_dict,
     )
 
 
@@ -2291,6 +2355,18 @@ def create_assignment(
         if student:
             ast = AssignmentStudent(assignment_id=new_assignment.id, student_id=student.id, status="assigned")
             db.add(ast)
+
+    if payload.course_ids:
+        _attach_activity_to_courses(
+            db,
+            course_ids=payload.course_ids,
+            activity_type="assignment",
+            activity_id=new_assignment.id,
+            actor=current_user,
+        )
+
+    if isinstance(payload.penalty_policy, dict):
+        _upsert_penalty_policy(db, "assignment", new_assignment.id, payload.penalty_policy, actor_id=current_user.id)
 
     db.commit()
     db.refresh(new_assignment)
@@ -2500,6 +2576,22 @@ def _build_practical_response(
         else:
             my_status = "Not Started"
 
+    pol_dict = _penalty_policy_to_dict(_get_penalty_policy(db, "practical", p.id), "practical", p.id)
+    my_pen_dict = None
+    if student_id is not None:
+        sp = (
+            db.query(StudentPenalty)
+            .filter(
+                StudentPenalty.activity_type == "practical",
+                StudentPenalty.activity_id == p.id,
+                StudentPenalty.student_id == student_id,
+                StudentPenalty.status != "cleared",
+            )
+            .first()
+        )
+        if sp:
+            my_pen_dict = _serialize_student_penalty(sp, activity_title=f"Practical #{p.practical_number}: {p.title}")
+
     return AcademicPracticalResponse(
         id=p.id,
         practical_number=p.practical_number,
@@ -2533,6 +2625,8 @@ def _build_practical_response(
         my_submission_id=my_sub_id,
         my_submission_notes=my_notes,
         my_attachment_filename=my_fname,
+        penalty_policy=pol_dict,
+        my_penalty=my_pen_dict,
     )
 
 
@@ -2578,6 +2672,18 @@ def create_academic_practical(
                     status="Not Started",
                 )
             )
+
+    if payload.course_ids:
+        _attach_activity_to_courses(
+            db,
+            course_ids=payload.course_ids,
+            activity_type="practical",
+            activity_id=prac.id,
+            actor=current_user,
+        )
+
+    if isinstance(payload.penalty_policy, dict):
+        _upsert_penalty_policy(db, "practical", prac.id, payload.penalty_policy, actor_id=current_user.id)
 
     db.commit()
     db.refresh(prac)
@@ -2782,6 +2888,11 @@ def submit_academic_practical(
     if not rec:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This practical is not assigned to you.")
 
+    if not _is_staff(current_user):
+        allowed, reason = _check_late_submission_allowed(db, "practical", prac.id, prac.deadline, now=now)
+        if not allowed:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=reason)
+
     if payload.submission_notes is not None:
         rec.submission_notes = payload.submission_notes.strip()
     if payload.attachment_filename:
@@ -2810,6 +2921,7 @@ def submit_academic_practical(
     else:
         rec.status = "Submitted"
 
+    _sync_activity_penalties(db, "practical", prac.id, student_id=current_user.id, now=now)
     db.commit()
     db.refresh(prac)
     return _build_practical_response(prac, db, student_id=current_user.id, include_student_list=False)
@@ -2851,6 +2963,7 @@ def evaluate_student_practical(
     if payload.status == "Evaluated":
         rec.evaluated_at = datetime.utcnow()
 
+    _sync_activity_penalties(db, "practical", prac.id, student_id=student_id)
     db.commit()
     db.refresh(prac)
     audit(
@@ -2874,6 +2987,7 @@ def _build_coding_test_response(
     t: CodingTest,
     student_id: Optional[int] = None,
     hide_problems_before_start: bool = False,
+    db: Optional[Session] = None,
 ) -> CodingTestResponse:
     # Students must not see question titles/topics before the test's start time.
     reveal_problems = not (hide_problems_before_start and not _coding_test_has_started(t))
@@ -2905,6 +3019,24 @@ def _build_coding_test_response(
             xp_awarded_amount = int(getattr(mine, "xp_awarded_amount", 0) or 0)
             xp_awarded_at = getattr(mine, "xp_awarded_at", None)
 
+    pol_dict = None
+    my_pen_dict = None
+    if db is not None:
+        pol_dict = _penalty_policy_to_dict(_get_penalty_policy(db, "coding_test", t.id), "coding_test", t.id)
+        if student_id is not None:
+            sp = (
+                db.query(StudentPenalty)
+                .filter(
+                    StudentPenalty.activity_type == "coding_test",
+                    StudentPenalty.activity_id == t.id,
+                    StudentPenalty.student_id == student_id,
+                    StudentPenalty.status != "cleared",
+                )
+                .first()
+            )
+            if sp:
+                my_pen_dict = _serialize_student_penalty(sp, activity_title=t.title)
+
     return CodingTestResponse(
         id=t.id,
         title=t.title,
@@ -2925,6 +3057,8 @@ def _build_coding_test_response(
         xp_awarded=xp_awarded,
         xp_awarded_amount=xp_awarded_amount,
         xp_awarded_at=xp_awarded_at,
+        penalty_policy=pol_dict,
+        my_penalty=my_pen_dict,
     )
 
 
@@ -2991,9 +3125,21 @@ def create_coding_test(
             ctp = CodingTestProblem(coding_test_id=new_test.id, problem_id=new_custom_prob.id, marks=10.0)
             db.add(ctp)
 
+    if payload.course_ids:
+        _attach_activity_to_courses(
+            db,
+            course_ids=payload.course_ids,
+            activity_type="coding_test",
+            activity_id=new_test.id,
+            actor=current_user,
+        )
+
+    if isinstance(payload.penalty_policy, dict):
+        _upsert_penalty_policy(db, "coding_test", new_test.id, payload.penalty_policy, actor_id=current_user.id)
+
     db.commit()
     db.refresh(new_test)
-    return _build_coding_test_response(new_test)
+    return _build_coding_test_response(new_test, db=db)
 
 
 @app.get("/coding-tests", response_model=List[CodingTestResponse], tags=["Coding Tests"])
@@ -3007,8 +3153,10 @@ def list_coding_tests(
     if not is_staff:
         student_id = current_user.id  # students only see their own progress
     tests = db.query(CodingTest).filter(CodingTest.archived_at.is_(None)).order_by(desc(CodingTest.created_at)).all()
+    if not is_staff:
+        tests = [t for t in tests if _is_coding_test_visible_to_student(db, t.id, current_user.id)]
     responses = [
-        _build_coding_test_response(t, student_id, hide_problems_before_start=not is_staff) for t in tests
+        _build_coding_test_response(t, student_id, hide_problems_before_start=not is_staff, db=db) for t in tests
     ]
 
     if search and search.strip():
@@ -3043,8 +3191,10 @@ def get_coding_test(
     if not t or (not _is_staff(current_user) and t.archived_at is not None):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Coding test not found.")
     if _is_staff(current_user):
-        return _build_coding_test_response(t, student_id=student_id)
-    return _build_coding_test_response(t, student_id=current_user.id, hide_problems_before_start=True)
+        return _build_coding_test_response(t, student_id=student_id, db=db)
+    if not _is_coding_test_visible_to_student(db, t.id, current_user.id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Coding test not found.")
+    return _build_coding_test_response(t, student_id=current_user.id, hide_problems_before_start=True, db=db)
 
 
 @app.post("/coding-tests/{test_id}/complete", tags=["Coding Tests"])
@@ -3133,6 +3283,7 @@ def complete_coding_test(
         record.xp_awarded_at = now
 
     max_test_score = round(sum(float(ctp.marks or 10.0) for ctp in test.problems), 2)
+    _sync_activity_penalties(db, "coding_test", test_id, student_id=target_student_id, now=now)
     db.commit()
     db.refresh(record)
     student_stats = _compute_student_xp_and_stats(target_student_id, db)
@@ -3141,7 +3292,7 @@ def complete_coding_test(
             f"Test submitted! Evaluated score so far: {evaluated_score}/{max_test_score} pts "
             f"({pending_count} submission(s) still being graded)."
             if pending_count > 0
-            else f"Test completed! +10 XP Awarded â€¢ Final evaluated score: {evaluated_score}/{max_test_score} pts."
+            else f"Test completed! +10 XP Awarded • Final evaluated score: {evaluated_score}/{max_test_score} pts."
         ),
         "test_id": test_id,
         "student_id": target_student_id,

@@ -14,9 +14,13 @@ import {
   RefreshCw,
   ShieldCheck,
   ShieldAlert,
+  BarChart3,
+  Download,
+  GraduationCap,
 } from "lucide-react";
 import { fetchTeacherOverview, fetchTeacherProctoringOverview } from "../api";
 import { StatCard, ToolCard, SectionCard, StatusBadge, EmptyState } from "./ui";
+import ExportReportsModal from "./ExportReportsModal";
 import ProctoringSummaryModal from "./ProctoringSummaryModal";
 import { formatDate } from "./format";
 import "./dashboard.css";
@@ -27,6 +31,7 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
   const [overview, setOverview] = useState(null);
   const [proctoringOverview, setProctoringOverview] = useState([]);
   const [proctoringModal, setProctoringModal] = useState(null);
+  const [showExportModal, setShowExportModal] = useState(false);
   const [error, setError] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
 
@@ -66,7 +71,7 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
       {/* HERO */}
       <div className="dash-hero teacher">
         <div>
-          <h2>Welcome back, {firstName} ðŸ‘‹</h2>
+          <h2>Welcome back, {firstName} 👋</h2>
           <p>Your teaching command center: build content, run assessments, and track every student.</p>
           <div className="hero-actions" style={{ marginTop: 16 }}>
             <button className="btn btn-hero" onClick={() => onNavigate("teacher_workspace", "create_problem")}>
@@ -78,10 +83,19 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
             <button className="btn btn-hero" onClick={() => onNavigate("teacher_workspace", "create_test")}>
               <Clock size={16} /> New Coding Test
             </button>
+            <button className="btn btn-hero" onClick={() => onNavigate("courses")}>
+              <GraduationCap size={16} /> My Courses
+            </button>
+            <button className="btn btn-hero" onClick={() => onNavigate("class_analytics")}>
+              <BarChart3 size={16} /> Class Analytics
+            </button>
+            <button className="btn btn-hero" onClick={() => setShowExportModal(true)}>
+              <Download size={16} /> Export Reports
+            </button>
           </div>
         </div>
         <div className="hero-metric">
-          <div className="big">{o ? `${o.test_completion_rate}%` : "â€”"}</div>
+          <div className="big">{o ? `${o.test_completion_rate}%` : "—"}</div>
           <div className="small">Class test completion</div>
         </div>
       </div>
@@ -93,7 +107,7 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
         <StatCard
           icon={Users}
           label="Enrolled Students"
-          value={o ? o.total_students : "â€¦"}
+          value={o ? o.total_students : "…"}
           hint="Click to open the student roster"
           color="#2563eb"
           onClick={() => onNavigate("students")}
@@ -101,7 +115,7 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
         <StatCard
           icon={FileCode2}
           label="Question Bank"
-          value={o ? o.total_problems : "â€¦"}
+          value={o ? o.total_problems : "…"}
           hint={o ? `${o.my_problems} created by you` : ""}
           color="#8b5cf6"
           onClick={() => onNavigate("teacher_workspace", "manage")}
@@ -109,7 +123,7 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
         <StatCard
           icon={BookOpen}
           label="Assignments"
-          value={o ? o.total_assignments : "â€¦"}
+          value={o ? o.total_assignments : "…"}
           hint={o ? `${o.my_assignments} created by you` : ""}
           color="#0ea5e9"
           onClick={() => onNavigate("teacher_workspace", "manage")}
@@ -117,7 +131,7 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
         <StatCard
           icon={Clock}
           label="Coding Tests"
-          value={o ? o.total_coding_tests : "â€¦"}
+          value={o ? o.total_coding_tests : "…"}
           hint={o ? `${o.my_coding_tests} created by you` : ""}
           color="#f59e0b"
           onClick={() => onNavigate("teacher_workspace", "manage")}
@@ -125,7 +139,7 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
         <StatCard
           icon={Activity}
           label="Submissions (7 days)"
-          value={o ? o.submissions_last_7_days : "â€¦"}
+          value={o ? o.submissions_last_7_days : "…"}
           hint={o ? `${o.total_submissions} all-time` : ""}
           color="#10b981"
           onClick={() => onNavigate("submissions")}
@@ -164,8 +178,29 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
             onClick={() => onNavigate("teacher_workspace", "manage")}
           />
           <ToolCard
+            icon={GraduationCap}
+            title="My Courses / My Clans"
+            description="Create classes, manage students, course activities, leaderboards & reports"
+            color="#4f46e5"
+            onClick={() => onNavigate("courses")}
+          />
+          <ToolCard
+            icon={BarChart3}
+            title="Class Performance Analytics"
+            description="Class marks, completion rates, XP distribution & students needing attention"
+            color="#4f46e5"
+            onClick={() => onNavigate("class_analytics")}
+          />
+          <ToolCard
+            icon={Download}
+            title="Export Reports"
+            description="Download student & class records in Excel, CSV, PDF, or Word"
+            color="#059669"
+            onClick={() => setShowExportModal(true)}
+          />
+          <ToolCard
             icon={Users}
-            title="Student Analytics"
+            title="Student Roster"
             description="Per-student XP, submissions, acceptance and activity"
             color="#2563eb"
             onClick={() => onNavigate("students")}
@@ -212,7 +247,7 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
           }
         >
           {!o || o.recent_submissions.length === 0 ? (
-            <EmptyState>{isLoading ? "Loadingâ€¦" : "No submissions from students yet."}</EmptyState>
+            <EmptyState>{isLoading ? "Loading…" : "No submissions from students yet."}</EmptyState>
           ) : (
             <div className="table-container">
               <table className="clan-table">
@@ -254,7 +289,7 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
             }
           >
             {!o || o.top_students.length === 0 ? (
-              <EmptyState>{isLoading ? "Loadingâ€¦" : "No students enrolled yet."}</EmptyState>
+              <EmptyState>{isLoading ? "Loading…" : "No students enrolled yet."}</EmptyState>
             ) : (
               o.top_students.map((s, idx) => (
                 <div className="list-row" key={s.user_id}>
@@ -263,7 +298,7 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
                       #{idx + 1} {s.name}
                     </div>
                     <div className="meta">
-                      {s.tests_completed} tests Â· {s.total_submissions} submissions
+                      {s.tests_completed} tests · {s.total_submissions} submissions
                     </div>
                   </div>
                   <span style={{ fontWeight: 800, color: "var(--primary)" }}>{s.xp} XP</span>
@@ -281,7 +316,7 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
             }
           >
             {!o || totalByDifficulty === 0 ? (
-              <EmptyState>{isLoading ? "Loadingâ€¦" : "No problems in the bank yet."}</EmptyState>
+              <EmptyState>{isLoading ? "Loading…" : "No problems in the bank yet."}</EmptyState>
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                 {Object.entries(o.difficulty_breakdown).map(([level, count]) => (
@@ -346,6 +381,14 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
           testId={proctoringModal.testId}
           testTitle={proctoringModal.testTitle}
           onClose={() => setProctoringModal(null)}
+        />
+      )}
+
+      {showExportModal && (
+        <ExportReportsModal
+          students={(usersList || []).filter((u) => u.role === "student")}
+          defaultScope="class"
+          onClose={() => setShowExportModal(false)}
         />
       )}
     </div>

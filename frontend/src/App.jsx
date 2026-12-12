@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { lazy, Suspense, useState, useEffect } from "react";
 import {
   LayoutDashboard,
   FileCode2,
@@ -29,6 +29,7 @@ import {
   UserCog,
   Pencil,
   Trash2,
+  BarChart3,
 } from "lucide-react";
 
 import {
@@ -60,17 +61,25 @@ import {
   fetchLeaderboard,
   fetchExecutionSecurityStatus,
   fetchEnvironments,
+  fetchCourses,
   logProctoringEvent,
 } from "./api";
 import TeacherDashboard from "./components/TeacherDashboard";
 import StudentDashboard from "./components/StudentDashboard";
-import StudentRoster from "./components/StudentRoster";
 import AccountSecurityModal from "./components/AccountSecurityModal";
-import UserManagement from "./components/UserManagement";
-import AiMentor from "./components/AiMentor";
 import ActivityEditModal from "./components/ActivityEditModal";
 import ProctoringSummaryModal from "./components/ProctoringSummaryModal";
-import CodingWorkspace from "./components/CodingWorkspace";
+import PenaltySettingsPanel from "./components/PenaltySettingsPanel";
+import { defaultPenaltyForm, normalizePenaltyForApi } from "./components/penaltyHelpers";
+
+// Route-level code splitting for heavy modules (Monaco IDE, Analytics, Courses, AI Mentor)
+const StudentRoster = lazy(() => import("./components/StudentRoster"));
+const UserManagement = lazy(() => import("./components/UserManagement"));
+const AiMentor = lazy(() => import("./components/AiMentor"));
+const CodingWorkspace = lazy(() => import("./components/CodingWorkspace"));
+const StudentAnalytics = lazy(() => import("./components/StudentAnalytics"));
+const ClassAnalytics = lazy(() => import("./components/ClassAnalytics"));
+const CoursesHub = lazy(() => import("./components/CoursesHub"));
 import {
   getCleanStarterTemplate,
   getDefaultFileNameForLang,
@@ -89,6 +98,8 @@ import "./components/dashboard.css";
 const STUDENT_NAV = [
   { section: "Overview" },
   { tab: "dashboard", label: "My Dashboard", icon: LayoutDashboard },
+  { tab: "courses", label: "My Courses", icon: GraduationCap },
+  { tab: "analytics", label: "My Performance", icon: BarChart3 },
   { section: "Learn & Practice" },
   { tab: "practice", label: "Practice Problems", icon: FileCode2 },
   { tab: "assignments", label: "My Assignments", icon: BookOpen },
@@ -102,6 +113,8 @@ const STUDENT_NAV = [
 const TEACHER_NAV = [
   { section: "Overview" },
   { tab: "dashboard", label: "Teacher Dashboard", icon: LayoutDashboard },
+  { tab: "courses", label: "My Courses / Clans", icon: GraduationCap },
+  { tab: "class_analytics", label: "Class Analytics", icon: BarChart3 },
   { section: "Course Content" },
   { tab: "teacher_workspace", sub: "create_problem", label: "Question Bank", icon: PlusCircle },
   { tab: "teacher_workspace", sub: "create_assignment", label: "Create Assignment", icon: BookOpen },
@@ -118,6 +131,9 @@ const TEACHER_NAV = [
 
 const PAGE_TITLES = {
   dashboard: { student: "My Learning Dashboard", teacher: "Teacher Dashboard" },
+  courses: { student: "My Courses / My Clans", teacher: "My Courses / Class Management" },
+  analytics: "My Performance Analytics",
+  class_analytics: "Class Performance Analytics",
   practice: "Coding Practice & Workspace",
   assignments: "My Coursework & Assignments",
   coding_tests: "Coding Tests",
@@ -293,6 +309,20 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
     selectedStudentIds: [],
   });
   const [isSubmittingAssignment, setIsSubmittingAssignment] = useState(false);
+  const [assignmentPenalty, setAssignmentPenalty] = useState(() => defaultPenaltyForm("assignment"));
+  const [practicalPenalty, setPracticalPenalty] = useState(() => defaultPenaltyForm("practical"));
+  const [testPenalty, setTestPenalty] = useState(() => defaultPenaltyForm("coding_test"));
+  const [teacherCourses, setTeacherCourses] = useState([]);
+  const [assignmentCourseIds, setAssignmentCourseIds] = useState([]);
+  const [practicalCourseIds, setPracticalCourseIds] = useState([]);
+  const [testCourseIds, setTestCourseIds] = useState([]);
+
+  useEffect(() => {
+    if (!isTeacher) return;
+    fetchCourses({ status: "active" })
+      .then((rows) => setTeacherCourses(rows || []))
+      .catch(() => {});
+  }, [isTeacher]);
   const [assignmentFormMsg, setAssignmentFormMsg] = useState(null);
 
   // Teacher Coding Test Creation Form state
@@ -982,8 +1012,8 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
       return;
     }
 
-    if (newAssignment.selectedStudentIds.length === 0) {
-      setAssignmentFormMsg({ type: "error", text: "Please assign at least one student." });
+    if (newAssignment.selectedStudentIds.length === 0 && assignmentCourseIds.length === 0) {
+      setAssignmentFormMsg({ type: "error", text: "Please assign at least one student or select a course." });
       return;
     }
 
@@ -1000,6 +1030,8 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
         allow_copy_paste: Boolean(newAssignment.allow_copy_paste),
         problem_ids: newAssignment.selectedProblemIds,
         student_ids: newAssignment.selectedStudentIds,
+        course_ids: assignmentCourseIds,
+        penalty_policy: normalizePenaltyForApi(assignmentPenalty),
       };
 
       const res = await createAssignment(payload);
@@ -1016,6 +1048,8 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
         selectedProblemIds: [],
         selectedStudentIds: [],
       });
+      setAssignmentPenalty(defaultPenaltyForm("assignment"));
+      setAssignmentCourseIds([]);
       await loadAssignments();
     } catch (err) {
       setAssignmentFormMsg({ type: "error", text: "Error creating assignment: " + err.message });
@@ -1090,6 +1124,8 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
         allow_copy_paste: Boolean(newCodingTest.allow_copy_paste),
         problem_ids: newCodingTest.selectedProblemIds,
         custom_problems: testCustomProblems,
+        course_ids: testCourseIds,
+        penalty_policy: normalizePenaltyForApi(testPenalty),
       };
 
       const res = await createCodingTest(payload);
@@ -1105,6 +1141,8 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
         selectedProblemIds: [],
       });
       setTestCustomProblems([]);
+      setTestPenalty(defaultPenaltyForm("coding_test"));
+      setTestCourseIds([]);
       await loadCodingTests();
       await loadProblems(); // Refresh problems list since new custom questions were created
     } catch (err) {
@@ -1509,6 +1547,8 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
         deadline: newPractical.deadline ? new Date(newPractical.deadline).toISOString() : null,
         max_marks: parseFloat(newPractical.max_marks) || 10.0,
         student_ids: newPractical.selectedStudentIds,
+        course_ids: practicalCourseIds,
+        penalty_policy: normalizePenaltyForApi(practicalPenalty),
       };
       const res = await createPractical(payload);
       setPracticalFormMsg({
@@ -1529,6 +1569,8 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
         max_marks: 10,
         selectedStudentIds: prev.selectedStudentIds,
       }));
+      setPracticalPenalty(defaultPenaltyForm("practical"));
+      setPracticalCourseIds([]);
       await loadPracticals();
     } catch (err) {
       setPracticalFormMsg({ type: "error", text: "Error creating practical: " + err.message });
@@ -1833,6 +1875,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
         )}
 
         <main className="content-area">
+          <Suspense fallback={<div className="card" style={{ padding: 24, textAlign: "center", color: "var(--text-muted)" }}>Loading view…</div>}>
           {networkError && (
             <div
               style={{
@@ -4161,9 +4204,15 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
           {/* ========================================================= */}
           {activeTab === "ai_mentor" && <AiMentor currentUser={currentUser} />}
 
+          {activeTab === "courses" && <CoursesHub currentUser={currentUser} onNavigate={navigate} />}
+
+          {!isTeacher && activeTab === "analytics" && <StudentAnalytics />}
+
           {/* ========================================================= */}
           {/* 8. TEACHER WORKSPACE (teachers only) */}
           {/* ========================================================= */}
+          {isTeacher && activeTab === "class_analytics" && <ClassAnalytics />}
+
           {isTeacher && activeTab === "students" && <StudentRoster />}
 
           {isTeacher && activeTab === "users" && <UserManagement currentUser={currentUser} />}
@@ -4823,7 +4872,35 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                         </div>
 
                         <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
-                          <button type="submit" className="btn btn-primary" disabled={isSubmittingAssignment}>
+                          {teacherCourses.length > 0 && (
+                        <div className="form-group" style={{ marginTop: 12 }}>
+                          <label className="form-label">Assign to Courses / Classes (auto-enrolls all course students)</label>
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                            {teacherCourses.map((c) => (
+                              <label key={c.id} style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, padding: "4px 10px", border: "1px solid var(--border)", borderRadius: 8 }}>
+                                <input
+                                  type="checkbox"
+                                  checked={assignmentCourseIds.includes(c.id)}
+                                  onChange={() =>
+                                    setAssignmentCourseIds((prev) =>
+                                      prev.includes(c.id) ? prev.filter((x) => x !== c.id) : [...prev, c.id]
+                                    )
+                                  }
+                                />
+                                {c.name} ({c.student_count})
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <PenaltySettingsPanel
+                        activityType="assignment"
+                        value={assignmentPenalty}
+                        onChange={setAssignmentPenalty}
+                      />
+
+                      <button type="submit" className="btn btn-primary" disabled={isSubmittingAssignment} style={{ marginTop: 12 }}>
                             <Send size={16} /> {isSubmittingAssignment ? "Assigning..." : "Assign to Selected Students"}
                           </button>
                         </div>
@@ -5057,7 +5134,35 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                         </div>
 
                         <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                          <button type="submit" className="btn btn-primary" disabled={isSubmittingNewPractical}>
+                          {teacherCourses.length > 0 && (
+                        <div className="form-group" style={{ marginTop: 12 }}>
+                          <label className="form-label">Assign to Courses / Classes (auto-enrolls all course students)</label>
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                            {teacherCourses.map((c) => (
+                              <label key={c.id} style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, padding: "4px 10px", border: "1px solid var(--border)", borderRadius: 8 }}>
+                                <input
+                                  type="checkbox"
+                                  checked={practicalCourseIds.includes(c.id)}
+                                  onChange={() =>
+                                    setPracticalCourseIds((prev) =>
+                                      prev.includes(c.id) ? prev.filter((x) => x !== c.id) : [...prev, c.id]
+                                    )
+                                  }
+                                />
+                                {c.name} ({c.student_count})
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <PenaltySettingsPanel
+                        activityType="practical"
+                        value={practicalPenalty}
+                        onChange={setPracticalPenalty}
+                      />
+
+                      <button type="submit" className="btn btn-primary" disabled={isSubmittingNewPractical} style={{ marginTop: 12 }}>
                             <PlusCircle size={16} /> {isSubmittingNewPractical ? "Saving..." : "Create & Assign Academic Practical"}
                           </button>
                         </div>
@@ -6045,7 +6150,35 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                     </div>
 
                     <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
-                      <button type="submit" className="btn btn-primary" disabled={isSubmittingTest}>
+                      {teacherCourses.length > 0 && (
+                      <div className="form-group" style={{ marginTop: 12 }}>
+                        <label className="form-label">Restrict Coding Test to Courses / Classes (leave empty for all students)</label>
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                          {teacherCourses.map((c) => (
+                            <label key={c.id} style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, padding: "4px 10px", border: "1px solid var(--border)", borderRadius: 8 }}>
+                              <input
+                                type="checkbox"
+                                checked={testCourseIds.includes(c.id)}
+                                onChange={() =>
+                                  setTestCourseIds((prev) =>
+                                    prev.includes(c.id) ? prev.filter((x) => x !== c.id) : [...prev, c.id]
+                                  )
+                                }
+                              />
+                              {c.name} ({c.student_count})
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <PenaltySettingsPanel
+                      activityType="coding_test"
+                      value={testPenalty}
+                      onChange={setTestPenalty}
+                    />
+
+                    <button type="submit" className="btn btn-primary" disabled={isSubmittingTest} style={{ marginTop: 12 }}>
                         <Clock size={16} /> {isSubmittingTest ? "Publishing..." : "Publish Coding Test for Students"}
                       </button>
                     </div>
@@ -6587,6 +6720,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
               onClose={() => setProctoringModal(null)}
             />
           )}
+          </Suspense>
         </main>
       </div>
     </div>

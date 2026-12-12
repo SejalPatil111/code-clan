@@ -962,10 +962,16 @@ def evaluate_submission_by_id(
 
         if sub.submission_type == "coding_test" and sub.coding_test_id:
             recompute_coding_test_student_score(sub.coding_test_id, sub.user_id, db)
+            from app.services.penalties import sync_activity_penalties
+            sync_activity_penalties(db, "coding_test", sub.coding_test_id, student_id=sub.user_id)
         elif sub.submission_type == "assignment" and sub.assignment_id:
             update_assignment_student_status(sub.assignment_id, sub.user_id, db)
+            from app.services.penalties import sync_activity_penalties
+            sync_activity_penalties(db, "assignment", sub.assignment_id, student_id=sub.user_id)
         elif sub.submission_type == "practical" and getattr(sub, "practical_id", None):
             update_practical_student_status(sub.practical_id, sub.user_id, sub, db)
+            from app.services.penalties import sync_activity_penalties
+            sync_activity_penalties(db, "practical", sub.practical_id, student_id=sub.user_id)
 
         db.commit()
         db.refresh(sub)
@@ -1355,6 +1361,7 @@ def run_worker_forever() -> None:
     logger.info("Grader internal RPC listening on 0.0.0.0:%s (not exposed on host)", INTERNAL_PORT)
 
     last_recovery_check = 0.0
+    last_penalty_sweep = 0.0
     while not _stop_event.is_set():
         _last_heartbeat = time.time()
         try:
@@ -1363,6 +1370,16 @@ def run_worker_forever() -> None:
                 if time.time() - last_recovery_check >= 15.0:
                     recover_stale_submissions(db)
                     last_recovery_check = time.time()
+
+                if time.time() - last_penalty_sweep >= 60.0:
+                    try:
+                        from app.services.penalties import sync_all_overdue_penalties
+                        sync_all_overdue_penalties(db)
+                        db.commit()
+                    except Exception as pen_exc:
+                        db.rollback()
+                        logger.warning("Overdue penalty sweep error: %s", pen_exc)
+                    last_penalty_sweep = time.time()
 
                 claimed_id = claim_next_submission(db)
             finally:

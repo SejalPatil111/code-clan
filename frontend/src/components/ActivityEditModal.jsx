@@ -6,6 +6,8 @@ import {
   updatePractical,
   updateProblem,
 } from "../api";
+import PenaltySettingsPanel from "./PenaltySettingsPanel";
+import { defaultPenaltyForm, normalizePenaltyForApi } from "./penaltyHelpers";
 
 function toLocalDatetimeInput(iso) {
   if (!iso) return "";
@@ -21,6 +23,17 @@ function toLocalDatetimeInput(iso) {
 export default function ActivityEditModal({ kind, item, allProblems = [], allStudents = [], onClose, onSaved }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
+  const [penaltyPolicy, setPenaltyPolicy] = useState(() => {
+    if (kind === "problem") return null;
+    const base = defaultPenaltyForm(kind);
+    const existing = item.penalty_policy;
+    if (!existing) return base;
+    return {
+      ...base,
+      ...existing,
+      final_deadline: toLocalDatetimeInput(existing.final_deadline),
+    };
+  });
 
   const [form, setForm] = useState(() => {
     if (kind === "problem") {
@@ -104,6 +117,7 @@ export default function ActivityEditModal({ kind, item, allProblems = [], allStu
           allow_copy_paste: Boolean(form.allow_copy_paste),
           problem_ids: form.problem_ids,
           student_ids: form.student_ids,
+          penalty_policy: normalizePenaltyForApi(penaltyPolicy),
         });
       } else if (kind === "coding_test") {
         await updateCodingTest(item.id, {
@@ -114,6 +128,7 @@ export default function ActivityEditModal({ kind, item, allProblems = [], allStu
           end_time: form.end_time ? new Date(form.end_time).toISOString() : null,
           allow_copy_paste: Boolean(form.allow_copy_paste),
           problem_ids: form.problem_ids,
+          penalty_policy: normalizePenaltyForApi(penaltyPolicy),
         });
       } else if (kind === "practical") {
         await updatePractical(item.id, {
@@ -127,6 +142,7 @@ export default function ActivityEditModal({ kind, item, allProblems = [], allStu
           deadline: form.deadline ? new Date(form.deadline).toISOString() : null,
           max_marks: Number(form.max_marks) || 10,
           problem_id: form.problem_id ? Number(form.problem_id) : null,
+          penalty_policy: normalizePenaltyForApi(penaltyPolicy),
         });
       }
       onSaved?.();
@@ -343,6 +359,14 @@ export default function ActivityEditModal({ kind, item, allProblems = [], allStu
                 <textarea className="form-input" rows={2} value={form.objectives} onChange={(e) => setForm({ ...form, objectives: e.target.value })} />
               </div>
             </>
+          )}
+
+          {kind !== "problem" && (
+            <PenaltySettingsPanel
+              activityType={kind}
+              value={penaltyPolicy}
+              onChange={setPenaltyPolicy}
+            />
           )}
 
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 8 }}>

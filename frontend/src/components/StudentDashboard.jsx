@@ -12,23 +12,31 @@ import {
   Play,
   Calendar,
   RefreshCw,
+  BarChart3,
+  AlertTriangle,
+  GraduationCap,
 } from "lucide-react";
-import { fetchStudentOverview } from "../api";
+import { fetchStudentOverview, fetchStudentPenalties } from "../api";
 import { StatCard, ToolCard, SectionCard, StatusBadge, AssignmentStatusBadge, EmptyState } from "./ui";
 import { formatDate } from "./format";
 import "./dashboard.css";
 
 export default function StudentDashboard({ currentUser, onNavigate }) {
   const [overview, setOverview] = useState(null);
+  const [penaltiesData, setPenaltiesData] = useState(null);
   const [error, setError] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
 
   // Async fetch: state updates happen in promise callbacks (effect-safe).
   const fetchData = useCallback(
     () =>
-      fetchStudentOverview()
-        .then((data) => {
+      Promise.all([
+        fetchStudentOverview(),
+        fetchStudentPenalties().catch(() => null),
+      ])
+        .then(([data, pen]) => {
           setOverview(data);
+          setPenaltiesData(pen);
           setError(null);
         })
         .catch((err) => setError(err.message))
@@ -55,7 +63,7 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
       {/* HERO */}
       <div className="dash-hero student">
         <div>
-          <h2>Hi {firstName}, ready to code? ðŸš€</h2>
+          <h2>Hi {firstName}, ready to code? 🚀</h2>
           <p>
             {o && o.pending_tests.length > 0
               ? `You have ${o.pending_tests.length} coding test${o.pending_tests.length > 1 ? "s" : ""} waiting. Each one is worth +10 XP.`
@@ -68,10 +76,16 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
             <button className="btn btn-hero" onClick={() => onNavigate("coding_tests")}>
               <Clock size={16} /> Take a Test
             </button>
+            <button className="btn btn-hero" onClick={() => onNavigate("courses")}>
+              <GraduationCap size={16} /> My Courses
+            </button>
+            <button className="btn btn-hero" onClick={() => onNavigate("analytics")}>
+              <BarChart3 size={16} /> My Performance Analytics
+            </button>
           </div>
         </div>
         <div className="hero-metric">
-          <div className="big">{o ? `${o.xp} XP` : "â€”"}</div>
+          <div className="big">{o ? `${o.xp} XP` : "—"}</div>
           <div className="small">{o && o.rank ? `Rank #${o.rank} of ${o.total_ranked}` : "Unranked"}</div>
         </div>
       </div>
@@ -83,14 +97,14 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
         <StatCard
           icon={Zap}
           label="Total XP"
-          value={o ? o.xp : "â€¦"}
+          value={o ? o.xp : "…"}
           hint="+10 XP per completed test"
           color="#8b5cf6"
         />
         <StatCard
           icon={Award}
           label="Leaderboard Rank"
-          value={o && o.rank ? `#${o.rank}` : "â€”"}
+          value={o && o.rank ? `#${o.rank}` : "—"}
           hint={o ? `out of ${o.total_ranked} students` : ""}
           color="#2563eb"
           onClick={() => onNavigate("leaderboard")}
@@ -98,7 +112,7 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
         <StatCard
           icon={Clock}
           label="Tests Completed"
-          value={o ? `${o.tests_completed}/${o.tests_available}` : "â€¦"}
+          value={o ? `${o.tests_completed}/${o.tests_available}` : "…"}
           hint="Official timed tests"
           color="#f59e0b"
           onClick={() => onNavigate("coding_tests")}
@@ -106,7 +120,7 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
         <StatCard
           icon={Target}
           label="Problems Attempted"
-          value={o ? `${o.problems_attempted}/${o.total_problems}` : "â€¦"}
+          value={o ? `${o.problems_attempted}/${o.total_problems}` : "…"}
           hint="Unique problems you've submitted"
           color="#0ea5e9"
           onClick={() => onNavigate("practice")}
@@ -114,7 +128,7 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
         <StatCard
           icon={CheckCircle2}
           label="Submissions"
-          value={o ? o.total_submissions : "â€¦"}
+          value={o ? o.total_submissions : "…"}
           hint={o ? `${acceptance}% accepted` : ""}
           color="#10b981"
           onClick={() => onNavigate("submissions")}
@@ -142,14 +156,14 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
               </div>
             </div>
             {!o || o.pending_tests.length === 0 ? (
-              <EmptyState>{isLoading ? "Loadingâ€¦" : "ðŸŽ‰ You're all caught up! No pending tests."}</EmptyState>
+              <EmptyState>{isLoading ? "Loading…" : "🎉 You're all caught up! No pending tests."}</EmptyState>
             ) : (
               o.pending_tests.map((t) => (
                 <div className="list-row" key={t.id}>
                   <div>
                     <div className="title">{t.title}</div>
                     <div className="meta">
-                      {t.duration} mins Â· {t.problems.length} questions Â· by {t.creator_name}
+                      {t.duration} mins · {t.problems.length} questions · by {t.creator_name}
                     </div>
                   </div>
                   <button className="btn btn-primary btn-sm" onClick={() => onNavigate("coding_tests")}>
@@ -171,7 +185,7 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
           >
             {!o || o.recent_submissions.length === 0 ? (
               <EmptyState>
-                {isLoading ? "Loadingâ€¦" : "No submissions yet. Head to Practice to write your first solution!"}
+                {isLoading ? "Loading…" : "No submissions yet. Head to Practice to write your first solution!"}
               </EmptyState>
             ) : (
               <div className="table-container">
@@ -216,7 +230,7 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
           }
         >
           {!o || o.upcoming_deadlines.length === 0 ? (
-            <EmptyState>{isLoading ? "Loadingâ€¦" : "No assignments assigned by your teachers yet."}</EmptyState>
+            <EmptyState>{isLoading ? "Loading…" : "No assignments assigned by your teachers yet."}</EmptyState>
           ) : (
             <div className="table-container">
               <table className="clan-table">
@@ -233,7 +247,7 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
                       <td>
                         <div style={{ fontWeight: 600, color: "var(--text-main)" }}>{a.title}</div>
                         <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
-                          {a.progress_text || `${a.submitted_problems_count || 0} of ${a.problems?.length || 0} problems submitted`} Â· {a.creator_name}
+                          {a.progress_text || `${a.submitted_problems_count || 0} of ${a.problems?.length || 0} problems submitted`} · {a.creator_name}
                         </div>
                       </td>
                       <td style={{ whiteSpace: "nowrap", fontSize: 12, color: "var(--text-muted)" }}>
@@ -250,6 +264,67 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
           )}
         </SectionCard>
       </div>
+
+      {/* DEADLINE PENALTIES & ADJUSTMENTS */}
+      {penaltiesData && penaltiesData.items && penaltiesData.items.length > 0 && (
+        <SectionCard
+          title={
+            <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <AlertTriangle size={16} color="#dc2626" /> Deadline Penalties &amp; Marks Adjustments ({penaltiesData.summary?.total_penalties || 0} active)
+            </span>
+          }
+          action={
+            <button className="btn btn-outline btn-sm" onClick={() => onNavigate("analytics")}>
+              View Analytics
+            </button>
+          }
+        >
+          {penaltiesData.summary?.total_xp_deducted > 0 && (
+            <div style={{ marginBottom: 10, fontSize: 13, color: "#b91c1c", fontWeight: 600 }}>
+              Total XP deducted from late/missed deadlines: -{penaltiesData.summary.total_xp_deducted} XP
+            </div>
+          )}
+          <div className="table-container">
+            <table className="clan-table">
+              <thead>
+                <tr>
+                  <th>Activity</th>
+                  <th>Status</th>
+                  <th>Original</th>
+                  <th>Penalty</th>
+                  <th>Final Marks</th>
+                  <th>XP Adjustment</th>
+                </tr>
+              </thead>
+              <tbody>
+                {penaltiesData.items.slice(0, 6).map((p) => (
+                  <tr key={p.id}>
+                    <td>
+                      <div style={{ fontWeight: 600 }}>{p.activity_title}</div>
+                      <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                        Due {p.deadline ? formatDate(p.deadline) : "—"}
+                      </div>
+                    </td>
+                    <td>
+                      <span className={`badge ${p.excused ? "badge-easy" : p.status === "missed" ? "badge-hard" : "badge-medium"}`}>
+                        {p.excused ? "Excused" : p.status === "missed" ? "Missed" : "Late"}
+                      </span>
+                    </td>
+                    <td>{p.original_marks ?? "—"}</td>
+                    <td style={{ color: p.excused ? "var(--text-muted)" : "#dc2626" }}>
+                      {p.excused ? "0" : `-${p.penalty_marks} (${p.penalty_percent}%)`}
+                    </td>
+                    <td style={{ fontWeight: 700 }}>{p.final_marks ?? "—"}</td>
+                    <td style={{ color: p.xp_deduction > 0 ? "#dc2626" : "var(--text-muted)" }}>
+                      {p.xp_deduction > 0 ? `-${p.xp_deduction} XP` : "0 XP"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </SectionCard>
+      )}
 
       {/* LEARNING TOOLS */}
       <SectionCard title="Learning Tools">
@@ -288,6 +363,20 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
             description="Your complete submission history"
             color="#10b981"
             onClick={() => onNavigate("submissions")}
+          />
+          <ToolCard
+            icon={GraduationCap}
+            title="My Courses / My Clans"
+            description="View enrolled classes, course leaderboards, and course-specific analytics"
+            color="#4f46e5"
+            onClick={() => onNavigate("courses")}
+          />
+          <ToolCard
+            icon={BarChart3}
+            title="My Performance Analytics"
+            description="Weekly & monthly graphs, XP growth, heatmap, and topic accuracy"
+            color="#4f46e5"
+            onClick={() => onNavigate("analytics")}
           />
           <ToolCard
               icon={Sparkles}

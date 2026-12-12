@@ -359,6 +359,8 @@ class AssignmentCreate(BaseModel):
     allow_copy_paste: bool = True
     problem_ids: List[int] = []
     student_ids: List[int] = []
+    course_ids: List[int] = []
+    penalty_policy: Optional[Dict[str, Any]] = None
 
 
 class AssignedStudentInfo(BaseModel):
@@ -397,6 +399,8 @@ class AssignmentResponse(BaseModel):
     total_problems_count: int = 0
     progress_text: Optional[str] = None
     my_submitted_at: Optional[datetime] = None
+    penalty_policy: Optional[Dict[str, Any]] = None
+    my_penalty: Optional[Dict[str, Any]] = None
 
     class Config:
         from_attributes = True
@@ -419,6 +423,8 @@ class AcademicPracticalCreate(BaseModel):
     deadline: Optional[datetime] = None
     max_marks: float = Field(10.0, gt=0, le=500)
     student_ids: List[int] = []
+    course_ids: List[int] = []
+    penalty_policy: Optional[Dict[str, Any]] = None
 
 
 class AcademicPracticalBulkAssign(BaseModel):
@@ -496,6 +502,8 @@ class AcademicPracticalResponse(BaseModel):
     my_submission_id: Optional[int] = None
     my_submission_notes: Optional[str] = None
     my_attachment_filename: Optional[str] = None
+    penalty_policy: Optional[Dict[str, Any]] = None
+    my_penalty: Optional[Dict[str, Any]] = None
 
     class Config:
         from_attributes = True
@@ -528,6 +536,8 @@ class CodingTestCreate(BaseModel):
     allow_copy_paste: bool = False
     problem_ids: List[int] = []  # existing question bank problem IDs
     custom_problems: Optional[List[NewCustomProblemInput]] = []  # uniquely created test questions
+    course_ids: List[int] = []
+    penalty_policy: Optional[Dict[str, Any]] = None
 
 
 class CodingTestResponse(BaseModel):
@@ -550,6 +560,8 @@ class CodingTestResponse(BaseModel):
     xp_awarded: bool = False
     xp_awarded_amount: int = 0
     xp_awarded_at: Optional[datetime] = None
+    penalty_policy: Optional[Dict[str, Any]] = None
+    my_penalty: Optional[Dict[str, Any]] = None
 
     class Config:
         from_attributes = True

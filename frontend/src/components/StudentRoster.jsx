@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Search, RefreshCw, Zap } from "lucide-react";
+import { Search, RefreshCw, Zap, BarChart3, Download } from "lucide-react";
 import { fetchStudentRoster } from "../api";
+import ExportReportsModal from "./ExportReportsModal";
+import StudentAnalytics from "./StudentAnalytics";
 import { EmptyState } from "./ui";
 import { formatDate } from "./format";
 import "./dashboard.css";
@@ -21,6 +23,8 @@ export default function StudentRoster() {
   const [sortKey, setSortKey] = useState("xp");
   const [error, setError] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [selectedStudentId, setSelectedStudentId] = useState(null);
+  const [showExport, setShowExport] = useState(false);
 
   // Async fetch: state updates happen in promise callbacks (effect-safe).
   const fetchData = useCallback(
@@ -53,6 +57,16 @@ export default function StudentRoster() {
 
   const inactiveCount = students.filter((s) => !s.last_active).length;
 
+  if (selectedStudentId) {
+    return (
+      <StudentAnalytics
+        studentId={selectedStudentId}
+        isTeacherView={true}
+        onClose={() => setSelectedStudentId(null)}
+      />
+    );
+  }
+
   return (
     <div className="card">
       <div className="section-head" style={{ flexWrap: "wrap" }}>
@@ -84,6 +98,9 @@ export default function StudentRoster() {
           <button className="btn btn-outline" onClick={load} disabled={isLoading}>
             <RefreshCw size={14} /> Refresh
           </button>
+          <button className="btn btn-primary" onClick={() => setShowExport(true)}>
+            <Download size={14} /> Export Reports
+          </button>
         </div>
       </div>
 
@@ -104,6 +121,7 @@ export default function StudentRoster() {
                 <th>Problems Tried</th>
                 <th>Assignments</th>
                 <th>Last Active</th>
+                <th>Analytics</th>
               </tr>
             </thead>
             <tbody>
@@ -134,12 +152,27 @@ export default function StudentRoster() {
                         <span className="badge badge-hard">No activity</span>
                       )}
                     </td>
+                    <td>
+                      <button
+                        className="btn btn-outline btn-sm"
+                        onClick={() => setSelectedStudentId(s.user_id)}
+                      >
+                        <BarChart3 size={13} /> Analyze
+                      </button>
+                    </td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
         </div>
+      )}
+      {showExport && (
+        <ExportReportsModal
+          students={students}
+          defaultScope="class"
+          onClose={() => setShowExport(false)}
+        />
       )}
     </div>
   );

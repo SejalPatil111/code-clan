@@ -32,6 +32,7 @@ from app.models import (
     User,
 )
 from app.rate_limit import client_ip
+from app.services.penalties import sync_activity_penalties, upsert_policy
 from app.schemas import (
     AcademicPracticalResponse,
     AssignmentResponse,
@@ -73,6 +74,7 @@ class AssignmentUpdate(BaseModel):
     allow_copy_paste: Optional[bool] = None
     problem_ids: Optional[List[int]] = None
     student_ids: Optional[List[int]] = None
+    penalty_policy: Optional[Dict[str, Any]] = None
 
 
 class CodingTestUpdate(BaseModel):
@@ -83,6 +85,7 @@ class CodingTestUpdate(BaseModel):
     end_time: Optional[datetime] = None
     allow_copy_paste: Optional[bool] = None
     problem_ids: Optional[List[int]] = None
+    penalty_policy: Optional[Dict[str, Any]] = None
 
 
 class AcademicPracticalUpdate(BaseModel):
@@ -98,6 +101,7 @@ class AcademicPracticalUpdate(BaseModel):
     deadline: Optional[datetime] = None
     max_marks: Optional[float] = Field(None, gt=0, le=500)
     student_ids: Optional[List[int]] = None
+    penalty_policy: Optional[Dict[str, Any]] = None
 
 
 class ArchiveResult(BaseModel):
@@ -273,6 +277,10 @@ def _update_assignment_impl(
             if sid in valid_sids and sid not in existing_smap:
                 db.add(AssignmentStudent(assignment_id=asgn.id, student_id=sid, status="assigned"))
 
+    if "penalty_policy" in data and isinstance(data["penalty_policy"], dict):
+        upsert_policy(db, "assignment", asgn.id, data["penalty_policy"], actor_id=current_user.id)
+        sync_activity_penalties(db, "assignment", asgn.id)
+
     db.commit()
     db.refresh(asgn)
     audit("assignment_updated", ip=client_ip(request), actor_id=current_user.id,
@@ -390,11 +398,15 @@ def _update_coding_test_impl(
             if pid not in existing_map:
                 db.add(CodingTestProblem(coding_test_id=test.id, problem_id=pid, marks=10.0))
 
+    if "penalty_policy" in data and isinstance(data["penalty_policy"], dict):
+        upsert_policy(db, "coding_test", test.id, data["penalty_policy"], actor_id=current_user.id)
+        sync_activity_penalties(db, "coding_test", test.id)
+
     db.commit()
     db.refresh(test)
     audit("coding_test_updated", ip=client_ip(request), actor_id=current_user.id,
           actor_role=current_user.role, target_id=test.id)
-    return main_mod._build_coding_test_response(test)
+    return main_mod._build_coding_test_response(test, db=db)
 
 
 @router.put("/coding-tests/{test_id}", response_model=CodingTestResponse, tags=["Coding Tests"])
@@ -492,6 +504,10 @@ def _update_practical_impl(
         for sid in desired_sids:
             if sid in valid_sids and sid not in existing_smap:
                 db.add(AcademicPracticalStudent(practical_id=prac.id, student_id=sid, status="Not Started"))
+
+    if "penalty_policy" in data and isinstance(data["penalty_policy"], dict):
+        upsert_policy(db, "practical", prac.id, data["penalty_policy"], actor_id=current_user.id)
+        sync_activity_penalties(db, "practical", prac.id)
 
     db.commit()
     db.refresh(prac)

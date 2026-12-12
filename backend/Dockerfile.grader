@@ -15,8 +15,8 @@ WORKDIR /app
 
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements-grader.txt .
+RUN pip install --no-cache-dir -r requirements-grader.txt
 
 # Run as non-root appuser (uid 10001); supplementary group 0 is added in
 # docker-compose.yml (`group_add: ["0"]`) so the worker can talk to Docker Desktop's

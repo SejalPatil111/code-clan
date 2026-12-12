@@ -13,8 +13,10 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Unprivileged runtime user.
-RUN useradd --create-home --uid 10001 appuser
+# Unprivileged runtime user + private report artifact storage directory.
+RUN useradd --create-home --uid 10001 appuser && \
+    mkdir -p /var/lib/codeclan/reports && \
+    chown -R appuser:appuser /var/lib/codeclan
 
 COPY --chown=appuser:appuser . .
 

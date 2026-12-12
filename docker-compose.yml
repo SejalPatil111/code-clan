@@ -43,6 +43,20 @@ services:
       retries: 10
       start_period: 40s
 
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redis_data:/data
+    networks:
+      - backend_net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
   # Builds the local `codeclan-sandbox:latest` image used by the grader to spawn
   # ephemeral, network-isolated execution containers for Python, C, C++, Java, and JS.
   sandbox:
@@ -158,7 +172,9 @@ services:
       SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
       SMTP_USE_SSL: ${SMTP_USE_SSL:-false}
       APP_PUBLIC_URL: ${APP_PUBLIC_URL:-http://localhost:5173}
-      REDIS_URL: ${REDIS_URL:-}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REPORT_STORAGE_DIR: /var/lib/codeclan/reports
+      REPORT_JOB_TTL_SECONDS: ${REPORT_JOB_TTL_SECONDS:-1800}
       # Windows bind mounts don't emit file events inside Linux containers; poll for --reload.
       WATCHFILES_FORCE_POLLING: "true"
     ports:
@@ -167,13 +183,39 @@ services:
       # Live code for hot reload. Values from `environment:` above override backend/.env
       # (python-dotenv never overrides variables that are already set).
       - ./backend:/app
+      - report_tmp:/var/lib/codeclan/reports
     networks:
       - frontend_net
       - backend_net
     depends_on:
       mysql:
         condition: service_healthy
+      redis:
+        condition: service_healthy
       grader:
+        condition: service_healthy
+
+  report-worker:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    command: ["python", "-m", "app.services.report_worker"]
+    environment:
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER:-codeclan_user}:${MYSQL_PASSWORD}@${DB_HOST:-mysql}:${DB_PORT:-3306}/${MYSQL_DATABASE:-codeclan}?charset=utf8mb4
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env (see .env.example)}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REPORT_STORAGE_DIR: /var/lib/codeclan/reports
+      REPORT_JOB_TTL_SECONDS: ${REPORT_JOB_TTL_SECONDS:-1800}
+      SQL_ECHO: "false"
+    volumes:
+      - ./backend:/app
+      - report_tmp:/var/lib/codeclan/reports
+    networks:
+      - backend_net
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
   frontend:
@@ -208,3 +250,5 @@ networks:
 
 volumes:
   mysql_data:
+  redis_data:
+  report_tmp:
