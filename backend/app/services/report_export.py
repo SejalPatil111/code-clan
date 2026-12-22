@@ -158,41 +158,79 @@ def _build_class_workbook_spec(data: Dict[str, Any], include_charts: bool = True
         ("Progress Status Note", m["status_note"]),
     ]
 
+    class_summary_rows = [
+        ("Total Students", str(ov["total_students"])),
+        ("Total Coding Tests / Assignments / Practicals", f"{ov['total_coding_tests']} / {ov['total_assignments']} / {ov['total_practicals']}"),
+        ("Overall Submission Percentage", f"{ov['overall_submission_pct']}%"),
+        ("Average Class Performance (Weighted)", f"{ov['average_class_performance']}%"),
+        ("Total XP Distributed", f"{ov['total_xp_distributed']} XP"),
+        ("Total Penalties Recorded", str(ov["total_penalties"])),
+        ("Top-Performing Students", "; ".join(ov["top_performers"]) or "None yet"),
+        ("Students Requiring Attention", "; ".join(ov["students_requiring_attention"]) or "None flagged"),
+        ("Progress Status Note", m["status_note"]),
+    ]
+
     sections: List[Dict[str, Any]] = [
         {
-            "sheet": "Student-Wise Performance",
-            "title": "Student-Wise Academic Performance (Consolidated)",
-            "status_col": 25,
-            "chart": {"title": "Student XP Comparison", "cat_col": 2, "val_col": 13},
+            "sheet": "Class Performance",
+            "title": "Class Performance — Individual Student Performance",
+            "status_col": 8,
+            "pct_cols": [5, 7],
+            "wrap_cols": [10, 11],
+            "chart": {"title": "Student XP Comparison", "cat_col": 2, "val_col": 6},
             "headers": [
-                "Student ID", "Student Name", "Email Address", "Department", "Academic Year", "Division",
-                "Total Coding Tests Assigned", "Coding Tests Attempted", "Coding Tests Not Submitted",
-                "Coding Test Completion %", "Total Coding Test Marks Obtained", "Average Coding Test Marks",
-                "Total XP Earned", "Total Assignments Assigned", "Assignments Submitted", "Assignments Pending",
-                "Total Practicals Assigned", "Practicals Submitted", "Practicals Pending",
-                "Average Academic Performance (%)", "Total Penalties Received", "Excused Penalties",
-                "Non-Excused Penalties", "Last Activity Date", "Overall Academic Status",
+                "Roll Number",
+                "Student Name",
+                "Class-Division",
+                "Total Marks Obtained / Maximum Marks",
+                "Weighted Average Marks Percentage",
+                "Total XP Earned",
+                "Coding Accuracy",
+                "Overall Academic Progress Status",
+                "Performance Trend",
+                "Strengths",
+                "Areas for Improvement",
             ],
             "rows": [
                 [
-                    r["student_id"], r["student_name"], r["email"], r["department"], r["academic_year"], r["division"],
-                    r["tests_assigned"], r["tests_attempted"], r["tests_not_submitted"],
-                    r["test_completion_pct"], r["test_total_marks"], r["test_avg_marks"],
-                    r["total_xp"], r["assignments_assigned"], r["assignments_submitted"], r["assignments_pending"],
-                    r["practicals_assigned"], r["practicals_submitted"], r["practicals_pending"],
-                    r["avg_academic_performance"], r["total_penalties"], r["excused_penalties"],
-                    r["non_excused_penalties"], _fmt_dt(r["last_activity_date"]), r["overall_academic_status"],
+                    r.get("roll_number", "Unassigned"),
+                    r["student_name"],
+                    r.get("class_division") or f"{r['academic_year']} / {r['division']}",
+                    r.get("marks_display") or f"{r.get('total_marks_obtained', 0)} / {r.get('total_max_marks', 0)}",
+                    r["avg_academic_performance"],
+                    r["total_xp"],
+                    r.get("coding_accuracy", 0.0),
+                    r["overall_academic_status"],
+                    r.get("performance_trend", "Insufficient Data"),
+                    r.get("strengths", "Building initial activity record"),
+                    r.get("areas_for_improvement", "On track across assigned activities"),
                 ]
                 for r in data.get("student_rows", [])
+            ],
+            "summary_table": {
+                "title": "Class Summary",
+                "rows": class_summary_rows,
+            },
+        },
+        {
+            "sheet": "Detailed Activity Report",
+            "title": "Detailed Activity Report (Coding Tests, Assignments & Practicals)",
+            "headers": ["Roll Number", "Student Name", "Activity Name", "Activity Type", "Submission Status", "Marks", "Max Marks", "XP", "Submission Date"],
+            "rows": [
+                [
+                    r.get("roll_number", "Unassigned"), r["student_name"], r["activity_name"], r["activity_type"],
+                    r["status"], r["marks"], r["max_marks"], r["xp"], _fmt_dt(r["submitted_at"]),
+                ]
+                for r in data.get("detailed_activity_rows", [])
             ],
         },
         {
             "sheet": "Coding Test Summary",
             "title": "Student-Wise Coding Test Summary",
-            "headers": ["Student Name", "Test ID", "Coding Test Name", "Status", "Marks Obtained", "Max Marks", "Percentage (%)", "XP Earned", "Attempts", "Submission Date"],
+            "headers": ["Roll Number", "Student Name", "Test ID", "Coding Test Name", "Status", "Marks Obtained", "Max Marks", "Percentage (%)", "XP Earned", "Attempts", "Submission Date"],
             "rows": [
                 [
-                    r["student_name"], r["test_id"], r["test_name"], r["status"],
+                    r.get("roll_number", "Unassigned"), r["student_name"], r["test_id"], r["test_name"], r["status"],
                     r["marks_obtained"], r["max_marks"], r["percentage"], r["xp_earned"],
                     r["attempts"], _fmt_dt(r["submitted_at"]),
                 ]
@@ -202,10 +240,10 @@ def _build_class_workbook_spec(data: Dict[str, Any], include_charts: bool = True
         {
             "sheet": "Assignment Summary",
             "title": "Assignment-Wise Student Submissions",
-            "headers": ["Assignment ID", "Assignment Name", "Student Name", "Deadline", "Submission Date", "Status", "Marks Obtained", "Max Marks", "Late"],
+            "headers": ["Assignment ID", "Assignment Name", "Roll Number", "Student Name", "Deadline", "Submission Date", "Status", "Marks Obtained", "Max Marks", "Late"],
             "rows": [
                 [
-                    r["assignment_id"], r["assignment_name"], r["student_name"], _fmt_dt(r["deadline"]),
+                    r["assignment_id"], r["assignment_name"], r.get("roll_number", "Unassigned"), r["student_name"], _fmt_dt(r["deadline"]),
                     _fmt_dt(r["submitted_at"]), r["status"], r["marks_obtained"], r["max_marks"], r["is_late"],
                 ]
                 for r in data.get("assignment_rows", [])
@@ -214,10 +252,10 @@ def _build_class_workbook_spec(data: Dict[str, Any], include_charts: bool = True
         {
             "sheet": "Practical Summary",
             "title": "Practical-Wise Student Submissions",
-            "headers": ["Practical #", "Practical Name", "Subject", "Student Name", "Deadline", "Submission Date", "Status", "Marks Obtained", "Max Marks", "Teacher Remarks"],
+            "headers": ["Practical #", "Practical Name", "Subject", "Roll Number", "Student Name", "Deadline", "Submission Date", "Status", "Marks Obtained", "Max Marks", "Teacher Remarks"],
             "rows": [
                 [
-                    r["practical_number"], r["practical_name"], r["subject"], r["student_name"],
+                    r["practical_number"], r["practical_name"], r["subject"], r.get("roll_number", "Unassigned"), r["student_name"],
                     _fmt_dt(r["deadline"]), _fmt_dt(r["submitted_at"]), r["status"],
                     r["marks_obtained"], r["max_marks"], r["teacher_remarks"],
                 ]
@@ -254,10 +292,10 @@ def _build_class_workbook_spec(data: Dict[str, Any], include_charts: bool = True
         {
             "sheet": "Missing Submissions",
             "title": "Missing & Late Submissions Tracker",
-            "headers": ["Category", "Student Name", "Email", "Activity", "Deadline", "Current Status"],
+            "headers": ["Category", "Roll Number", "Student Name", "Email", "Activity", "Deadline", "Current Status"],
             "rows": [
                 [
-                    r["category"], r["student_name"], r["email"], r["activity"],
+                    r["category"], r.get("roll_number", "Unassigned"), r["student_name"], r["email"], r["activity"],
                     _fmt_dt(r["deadline"]), r["status"],
                 ]
                 for r in data.get("missing_submissions", [])
@@ -429,8 +467,9 @@ def _export_xlsx(
     include_charts: bool = True,
 ) -> bytes:
     wb = Workbook()
-    ws_sum = wb.active
-    ws_sum.title = overview_sheet_name[:31]
+    # If the primary section has a summary_table (Class Performance report), make it Sheet 1 (active)
+    # so Excel & Google Sheets open directly on the student-wise performance table + Class Summary!
+    has_primary_student_sheet = bool(sections and sections[0].get("summary_table"))
 
     thin = Side(border_style="thin", color="CBD5E1")
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
@@ -448,25 +487,32 @@ def _export_xlsx(
     bad_fill = PatternFill(start_color="FEE2E2", end_color="FEE2E2", fill_type="solid")
     bad_font = Font(bold=True, color="991B1B")
 
-    ws_sum["A1"] = _safe_spreadsheet_cell(title)
-    ws_sum["A1"].font = title_font
-    ws_sum.merge_cells("A1:B1")
-    ws_sum.row_dimensions[1].height = 24
+    if not has_primary_student_sheet:
+        ws_sum = wb.active
+        ws_sum.title = overview_sheet_name[:31]
+        ws_sum["A1"] = _safe_spreadsheet_cell(title)
+        ws_sum["A1"].font = title_font
+        ws_sum.merge_cells("A1:B1")
+        ws_sum.row_dimensions[1].height = 24
 
-    for row_idx, (k, v) in enumerate(meta, start=3):
-        c1 = ws_sum.cell(row=row_idx, column=1, value=_safe_spreadsheet_cell(k))
-        c2 = ws_sum.cell(row=row_idx, column=2, value=_safe_spreadsheet_cell(v))
-        c1.font = label_font
-        c1.fill = meta_fill
-        c1.border = border
-        c2.border = border
-        c1.alignment = Alignment(vertical="center")
-        c2.alignment = Alignment(vertical="center", wrap_text=True)
-    ws_sum.column_dimensions["A"].width = 40
-    ws_sum.column_dimensions["B"].width = 66
+        for row_idx, (k, v) in enumerate(meta, start=3):
+            c1 = ws_sum.cell(row=row_idx, column=1, value=_safe_spreadsheet_cell(k))
+            c2 = ws_sum.cell(row=row_idx, column=2, value=_safe_spreadsheet_cell(v))
+            c1.font = label_font
+            c1.fill = meta_fill
+            c1.border = border
+            c2.border = border
+            c1.alignment = Alignment(vertical="center")
+            c2.alignment = Alignment(vertical="center", wrap_text=True)
+        ws_sum.column_dimensions["A"].width = 40
+        ws_sum.column_dimensions["B"].width = 66
 
-    for sec in sections:
-        ws = wb.create_sheet(title=sec["sheet"][:31])
+    for sec_idx, sec in enumerate(sections):
+        if has_primary_student_sheet and sec_idx == 0:
+            ws = wb.active
+            ws.title = sec["sheet"][:31]
+        else:
+            ws = wb.create_sheet(title=sec["sheet"][:31])
         headers = sec["headers"]
         rows = sec["rows"]
         for col_idx, h in enumerate(headers, start=1):
@@ -478,6 +524,8 @@ def _export_xlsx(
         ws.row_dimensions[1].height = 24
         ws.freeze_panes = "A2"
 
+        pct_cols = set(sec.get("pct_cols") or [])
+        wrap_cols = set(sec.get("wrap_cols") or [])
         for r_idx, row in enumerate(rows, start=2):
             is_zebra = (r_idx % 2 == 1)
             for c_idx, val in enumerate(row, start=1):
@@ -485,7 +533,9 @@ def _export_xlsx(
                 cell.border = border
                 if is_zebra:
                     cell.fill = zebra_fill
-                cell.alignment = Alignment(vertical="center")
+                cell.alignment = Alignment(vertical="center", wrap_text=(c_idx in wrap_cols))
+                if c_idx in pct_cols and isinstance(val, (int, float)):
+                    cell.number_format = '0.0"%"'
 
         if headers:
             last_col = get_column_letter(len(headers))
@@ -497,25 +547,50 @@ def _export_xlsx(
         if st_col and rows:
             col_l = get_column_letter(st_col)
             rng = f"{col_l}2:{col_l}{len(rows) + 1}"
-            ws.conditional_formatting.add(
-                rng, CellIsRule(operator="equal", formula=['"Excellent Performance"'], fill=good_fill, font=good_font)
-            )
-            ws.conditional_formatting.add(
-                rng, CellIsRule(operator="equal", formula=['"Good Performance"'], fill=good_fill, font=good_font)
-            )
-            ws.conditional_formatting.add(
-                rng, CellIsRule(operator="equal", formula=['"Average Performance"'], fill=warn_fill, font=warn_font)
-            )
-            ws.conditional_formatting.add(
-                rng, CellIsRule(operator="equal", formula=['"Needs Improvement"'], fill=bad_fill, font=bad_font)
-            )
-            ws.conditional_formatting.add(
-                rng, CellIsRule(operator="equal", formula=['"Incomplete Academic Activities"'], fill=bad_fill, font=bad_font)
-            )
+            for lbl in ("Excellent", "Excellent Performance", "Good", "Good Performance"):
+                ws.conditional_formatting.add(
+                    rng, CellIsRule(operator="equal", formula=[f'"{lbl}"'], fill=good_fill, font=good_font)
+                )
+            for lbl in ("Average", "Average Performance"):
+                ws.conditional_formatting.add(
+                    rng, CellIsRule(operator="equal", formula=[f'"{lbl}"'], fill=warn_fill, font=warn_font)
+                )
+            for lbl in ("Needs Improvement", "Incomplete Academic Activities"):
+                ws.conditional_formatting.add(
+                    rng, CellIsRule(operator="equal", formula=[f'"{lbl}"'], fill=bad_fill, font=bad_font)
+                )
 
         for col_idx, h in enumerate(headers, start=1):
             max_len = max([len(str(h))] + [len(str(r[col_idx - 1])) for r in rows[:200] if col_idx - 1 < len(r)])
-            ws.column_dimensions[get_column_letter(col_idx)].width = min(40, max(12, max_len + 4))
+            cap = 48 if col_idx in wrap_cols else 40
+            ws.column_dimensions[get_column_letter(col_idx)].width = min(cap, max(12, max_len + 4))
+
+        next_row = len(rows) + 3
+        summary_tbl = sec.get("summary_table")
+        if summary_tbl:
+            st_title = ws.cell(row=next_row, column=1, value=_safe_spreadsheet_cell(summary_tbl["title"]))
+            st_title.font = title_font
+            next_row += 1
+            for h_col, h_txt in ((1, "Metric"), (2, "Value")):
+                hc = ws.cell(row=next_row, column=h_col, value=h_txt)
+                hc.fill = header_fill
+                hc.font = header_font
+                hc.border = border
+                hc.alignment = Alignment(vertical="center")
+            next_row += 1
+            for m_key, m_val in summary_tbl["rows"]:
+                c1 = ws.cell(row=next_row, column=1, value=_safe_spreadsheet_cell(m_key))
+                c2 = ws.cell(row=next_row, column=2, value=_safe_spreadsheet_cell(m_val))
+                c1.font = label_font
+                c1.fill = meta_fill
+                c1.border = border
+                c2.border = border
+                c1.alignment = Alignment(vertical="center", wrap_text=True)
+                c2.alignment = Alignment(vertical="center", wrap_text=True)
+                next_row += 1
+            ws.column_dimensions["A"].width = max(ws.column_dimensions["A"].width or 20, 42)
+            ws.column_dimensions["B"].width = max(ws.column_dimensions["B"].width or 20, 48)
+            next_row += 2
 
         # Native Excel BarChart when requested and numeric rows exist
         chart_cfg = sec.get("chart")
@@ -531,7 +606,7 @@ def _export_xlsx(
             chart.set_categories(cats_ref)
             chart.width = 16
             chart.height = 9
-            ws.add_chart(chart, f"A{len(rows) + 4}")
+            ws.add_chart(chart, f"A{next_row}")
 
     buf = io.BytesIO()
     wb.save(buf)

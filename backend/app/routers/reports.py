@@ -47,6 +47,7 @@ def export_report(
     academic_year: Optional[str] = Query(None),
     division: Optional[str] = Query(None),
     semester: Optional[str] = Query(None),
+    roll_number: Optional[str] = Query(None),
     activity_type: Optional[str] = Query(None, pattern="^(coding_test|assignment|practical)$"),
     submission_status: Optional[str] = Query(None),
     include_charts: bool = Query(True),
@@ -105,6 +106,7 @@ def export_report(
             academic_year=academic_year,
             division=division,
             semester=semester,
+            roll_number=roll_number,
             activity_type=activity_type,
             submission_status=submission_status,
             allowed_student_ids=allowed_sids,
@@ -157,6 +159,7 @@ class ReportJobCreateRequest(BaseModel):
     academic_year: Optional[str] = None
     division: Optional[str] = None
     semester: Optional[str] = None
+    roll_number: Optional[str] = None
     activity_type: Optional[str] = Field(None, pattern="^(coding_test|assignment|practical)$")
     submission_status: Optional[str] = None
     include_charts: bool = True

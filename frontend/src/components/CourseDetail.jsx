@@ -506,6 +506,7 @@ export default function CourseDetail({ courseId, currentUser, allCourses = [], o
                 <table className="clan-table">
                   <thead>
                     <tr>
+                      <th>Roll No.</th>
                       <th>Student</th>
                       <th>Course XP</th>
                       <th>Rank</th>
@@ -517,6 +518,9 @@ export default function CourseDetail({ courseId, currentUser, allCourses = [], o
                   <tbody>
                     {students.map((s) => (
                       <tr key={s.user_id}>
+                        <td style={{ fontFamily: "monospace", fontWeight: 700, color: s.roll_number ? "var(--primary)" : "var(--text-muted)" }}>
+                          {s.roll_number || "—"}
+                        </td>
                         <td>
                           <div style={{ fontWeight: 600 }}>{s.name}</div>
                           <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{s.email}</div>

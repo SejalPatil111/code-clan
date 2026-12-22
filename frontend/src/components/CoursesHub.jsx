@@ -11,7 +11,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { createCourse, fetchCourses, joinCourseByCode } from "../api";
+import { createCourse, fetchCourses, joinCourseByCode, previewCourseCreationStudents } from "../api";
 import CourseDetail from "./CourseDetail";
 import { EmptyState } from "./ui";
 import "./dashboard.css";
@@ -55,6 +55,16 @@ export default function CoursesHub({ currentUser, onNavigate }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
 
+  // Roll-number-based student enrollment during Course/Clan creation
+  const [sourceCourseId, setSourceCourseId] = useState("");
+  const [selMode, setSelMode] = useState("range");
+  const [rangeStart, setRangeStart] = useState("");
+  const [rangeEnd, setRangeEnd] = useState("");
+  const [rollNumbersText, setRollNumbersText] = useState("");
+  const [stuPreview, setStuPreview] = useState(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewErr, setPreviewErr] = useState(null);
+
   const [joinCode, setJoinCode] = useState("");
   const [joinMsg, setJoinMsg] = useState(null);
   const [joining, setJoining] = useState(false);
@@ -80,14 +90,54 @@ export default function CoursesHub({ currentUser, onNavigate }) {
     fetchData();
   };
 
+  const handlePreviewStudents = async () => {
+    if (!sourceCourseId) {
+      setPreviewErr("Select a source class/course to pick students from.");
+      return;
+    }
+    setPreviewLoading(true);
+    setPreviewErr(null);
+    try {
+      const res = await previewCourseCreationStudents({
+        source_course_id: Number(sourceCourseId),
+        mode: selMode,
+        range_start: selMode === "range" && rangeStart ? Number(rangeStart) : null,
+        range_end: selMode === "range" && rangeEnd ? Number(rangeEnd) : null,
+        roll_numbers_text: selMode === "individual" ? rollNumbersText : null,
+      });
+      setStuPreview(res);
+    } catch (err) {
+      setStuPreview(null);
+      setPreviewErr(err.message);
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
   const handleCreate = async (e) => {
     e.preventDefault();
     setSaving(true);
     setError(null);
     try {
-      const created = await createCourse(form);
+      const payload = { ...form };
+      if (sourceCourseId) {
+        payload.source_course_id = Number(sourceCourseId);
+        payload.selection_mode = selMode;
+        if (selMode === "range") {
+          payload.range_start = rangeStart ? Number(rangeStart) : null;
+          payload.range_end = rangeEnd ? Number(rangeEnd) : null;
+        } else if (selMode === "individual") {
+          payload.roll_numbers_text = rollNumbersText;
+        }
+      }
+      const created = await createCourse(payload);
       setShowCreate(false);
       setForm(EMPTY_FORM);
+      setSourceCourseId("");
+      setRangeStart("");
+      setRangeEnd("");
+      setRollNumbersText("");
+      setStuPreview(null);
       setSelectedCourseId(created.id);
       fetchData();
     } catch (err) {
@@ -399,12 +449,121 @@ export default function CoursesHub({ currentUser, onNavigate }) {
                 <label className="form-label">Description</label>
                 <textarea
                   className="form-input"
-                  rows={3}
+                  rows={2}
                   placeholder="Course objectives, syllabus notes, or announcements…"
                   value={form.description}
                   onChange={(e) => setForm({ ...form, description: e.target.value })}
                 />
               </div>
+
+              {/* Roll-Number-Based Automatic Student Enrollment */}
+              {courses.length > 0 && (
+                <div style={{ padding: 12, borderRadius: 10, border: "1px solid var(--border)", background: "#f8fafc" }}>
+                  <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 8, display: "flex", alignItems: "center", gap: 6 }}>
+                    <Users size={14} color="#4f46e5" /> Auto-Enroll Students by Roll Number (Optional)
+                  </div>
+                  <div className="form-group" style={{ marginBottom: 8 }}>
+                    <select
+                      className="form-select"
+                      value={sourceCourseId}
+                      onChange={(e) => {
+                        setSourceCourseId(e.target.value);
+                        setStuPreview(null);
+                        setPreviewErr(null);
+                      }}
+                    >
+                      <option value="">— Create empty course/clan (add students later) —</option>
+                      {courses.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          From: {c.name} ({c.academic_year} · Div {c.division || "All"} · {c.student_count} students)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {sourceCourseId && (
+                    <>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
+                        {[
+                          { id: "range", label: "Roll Number Range" },
+                          { id: "individual", label: "Individual Roll Numbers" },
+                          { id: "entire_class", label: "Entire Class" },
+                        ].map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            className={`btn btn-sm ${selMode === m.id ? "btn-primary" : "btn-outline"}`}
+                            onClick={() => {
+                              setSelMode(m.id);
+                              setStuPreview(null);
+                              setPreviewErr(null);
+                            }}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {selMode === "range" && (
+                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
+                          <input
+                            type="number"
+                            min={1}
+                            className="form-input"
+                            placeholder="Starting Roll No. (e.g. 1)"
+                            value={rangeStart}
+                            onChange={(e) => { setRangeStart(e.target.value); setStuPreview(null); }}
+                          />
+                          <input
+                            type="number"
+                            min={1}
+                            className="form-input"
+                            placeholder="Ending Roll No. (e.g. 59)"
+                            value={rangeEnd}
+                            onChange={(e) => { setRangeEnd(e.target.value); setStuPreview(null); }}
+                          />
+                        </div>
+                      )}
+
+                      {selMode === "individual" && (
+                        <div style={{ marginBottom: 8 }}>
+                          <input
+                            className="form-input"
+                            placeholder="Enter roll numbers (e.g. 1, 5, 8, 12, 19, 25)"
+                            value={rollNumbersText}
+                            onChange={(e) => { setRollNumbersText(e.target.value); setStuPreview(null); }}
+                          />
+                        </div>
+                      )}
+
+                      <button type="button" className="btn btn-outline btn-sm" onClick={handlePreviewStudents} disabled={previewLoading}>
+                        {previewLoading ? "Checking…" : "Preview Selected Students"}
+                      </button>
+
+                      {previewErr && <div className="auth-error" style={{ marginTop: 8 }}>{previewErr}</div>}
+
+                      {stuPreview && (
+                        <div style={{ marginTop: 8, padding: 8, borderRadius: 8, background: "#fff", border: "1px solid #c7d2fe", fontSize: 12 }}>
+                          <div style={{ fontWeight: 700, marginBottom: 4 }}>
+                            Preview: {stuPreview.course.name} ({stuPreview.course.academic_year} · Div {stuPreview.course.division}) — {stuPreview.total_eligible} student(s) selected
+                          </div>
+                          {stuPreview.eligible_students.length > 0 ? (
+                            <div style={{ maxHeight: 110, overflowY: "auto" }}>
+                              {stuPreview.eligible_students.map((st) => (
+                                <div key={st.student_id} style={{ padding: "2px 0", borderBottom: "1px solid #f1f5f9" }}>
+                                  <strong style={{ fontFamily: "monospace" }}>{st.roll_number || "—"}</strong> · {st.name}
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <div style={{ color: "#b91c1c" }}>No matching students found for this selection.</div>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
 
               <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
                 <button type="button" className="btn btn-outline" onClick={() => setShowCreate(false)}>

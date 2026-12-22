@@ -56,6 +56,12 @@ from app.services.report_data import (
     build_detailed_student_report_data,
 )
 from app.services.report_export import generate_export_file
+from app.services.roll_numbers import (
+    assign_student_roll_number,
+    bulk_assign_roll_numbers,
+    resolve_roll_number_selection,
+    roll_number_sort_key,
+)
 
 router = APIRouter(prefix="/courses", tags=["Course & Class Management"])
 
@@ -74,6 +80,21 @@ class CourseCreate(BaseModel):
     academic_session: Optional[str] = Field(None, max_length=40)
     description: Optional[str] = Field(None, max_length=4000)
     status: str = Field("active", pattern="^(active|archived)$")
+    source_course_id: Optional[int] = None
+    selection_mode: Optional[str] = Field(None, pattern="^(range|individual|multiple|entire_class)$")
+    range_start: Optional[int] = Field(None, ge=1)
+    range_end: Optional[int] = Field(None, ge=1)
+    roll_numbers_text: Optional[str] = None
+    student_ids: Optional[List[int]] = None
+
+
+class CoursePreviewStudentsRequest(BaseModel):
+    source_course_id: int
+    mode: str = Field(..., pattern="^(range|individual|multiple|entire_class)$")
+    range_start: Optional[int] = Field(None, ge=1)
+    range_end: Optional[int] = Field(None, ge=1)
+    roll_numbers_text: Optional[str] = None
+    student_ids: Optional[List[int]] = None
 
 
 class CourseUpdate(BaseModel):
@@ -117,6 +138,31 @@ class CourseStudentsImportRequest(BaseModel):
 
 class CourseStudentTransferRequest(BaseModel):
     target_course_id: int
+
+
+class RollNumberUpdateRequest(BaseModel):
+    roll_number: Optional[str] = Field(None, max_length=40)
+
+
+class RollNumberBulkEntry(BaseModel):
+    student_id: Optional[int] = None
+    email: Optional[str] = None
+    roll_number: Optional[str] = Field(None, max_length=40)
+
+
+class RollNumberBulkAssignRequest(BaseModel):
+    entries: List[RollNumberBulkEntry] = Field(..., min_length=1, max_length=2000)
+
+
+class ResolveSelectionRequest(BaseModel):
+    mode: str = Field(..., pattern="^(individual|range|entire_class|multiple)$")
+    student_ids: Optional[List[int]] = None
+    roll_numbers: Optional[List[str]] = None
+    roll_numbers_text: Optional[str] = None
+    range_start: Optional[int] = Field(None, ge=1)
+    range_end: Optional[int] = Field(None, ge=1)
+    activity_type: Optional[str] = Field(None, pattern="^(assignment|practical|coding_test)$")
+    activity_id: Optional[int] = None
 
 
 class CourseActivityAttachRequest(BaseModel):
@@ -217,6 +263,26 @@ def list_courses(
     return [_serialize_course(db, c, current_user) for c in courses]
 
 
+@router.post("/preview-students")
+def preview_students_for_new_course(
+    payload: CoursePreviewStudentsRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_teacher),
+):
+    """Preview eligible students from an existing class/course using roll numbers before creating a course/clan."""
+    require_course_teacher(db, payload.source_course_id, current_user)
+    norm_mode = "multiple" if payload.mode == "individual" and payload.roll_numbers_text else payload.mode
+    return resolve_roll_number_selection(
+        db,
+        course_id=payload.source_course_id,
+        mode=norm_mode,
+        student_ids=payload.student_ids,
+        roll_numbers=payload.roll_numbers_text,
+        range_start=payload.range_start,
+        range_end=payload.range_end,
+    )
+
+
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_course(
     payload: CourseCreate,
@@ -224,6 +290,26 @@ def create_course(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
+    selected_students_with_rolls: List[Dict[str, Any]] = []
+    if payload.source_course_id and payload.selection_mode:
+        require_course_teacher(db, payload.source_course_id, current_user)
+        norm_mode = "multiple" if payload.selection_mode == "individual" and payload.roll_numbers_text else payload.selection_mode
+        resolved = resolve_roll_number_selection(
+            db,
+            course_id=payload.source_course_id,
+            mode=norm_mode,
+            student_ids=payload.student_ids,
+            roll_numbers=payload.roll_numbers_text,
+            range_start=payload.range_start,
+            range_end=payload.range_end,
+        )
+        selected_students_with_rolls = resolved["eligible_students"]
+        if not selected_students_with_rolls:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No eligible students matched the selected roll number criteria.",
+            )
+
     c = Course(
         name=payload.name.strip(),
         academic_year=payload.academic_year.strip(),
@@ -250,6 +336,20 @@ def create_course(
             enrollment_status="active",
         )
     )
+
+    if selected_students_with_rolls:
+        sids = [r["student_id"] for r in selected_students_with_rolls]
+        enroll_students_in_course(db, c.id, sids)
+        roll_entries = [
+            {"student_id": r["student_id"], "roll_number": r["roll_number"]}
+            for r in selected_students_with_rolls
+            if r.get("roll_number")
+        ]
+        if roll_entries:
+            bulk_assign_roll_numbers(db, course_id=c.id, entries=roll_entries)
+    elif payload.student_ids:
+        enroll_students_in_course(db, c.id, payload.student_ids)
+
     db.commit()
     db.refresh(c)
     audit(
@@ -618,11 +718,13 @@ def transfer_course_ownership(
 def list_course_students(
     course_id: int,
     search: Optional[str] = Query(None),
+    roll_number: Optional[str] = Query(None),
     include_inactive: bool = Query(False),
+    sort_by: str = Query("roll_number", pattern="^(roll_number|name|xp)$"),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
-    require_course_teacher(db, course_id, current_user)
+    course, _role = require_course_teacher(db, course_id, current_user)
     q = (
         db.query(CourseMembership, User)
         .join(User, User.id == CourseMembership.user_id)
@@ -630,20 +732,42 @@ def list_course_students(
     )
     if not include_inactive:
         q = q.filter(CourseMembership.enrollment_status == "active")
-    if search and search.strip():
-        sq = f"%{search.strip()}%"
-        q = q.filter((User.name.ilike(sq)) | (User.email.ilike(sq)))
+    if roll_number and roll_number.strip():
+        q = q.filter(CourseMembership.roll_number.ilike(f"%{roll_number.strip()}%"))
 
-    rows = q.order_by(User.name.asc()).all()
+    rows = q.all()
+    if search and search.strip():
+        sq = search.strip().lower()
+        sq_id = sq.replace("stu-", "").lstrip("0") if sq.startswith("stu-") else sq
+        rows = [
+            (m, u)
+            for m, u in rows
+            if sq in (u.name or "").lower()
+            or sq in (u.email or "").lower()
+            or (m.roll_number and sq in m.roll_number.lower())
+            or sq == str(u.id)
+            or (sq_id and sq_id == str(u.id))
+            or sq in f"stu-{u.id:04d}"
+        ]
+
     lb_map = {r["user_id"]: r for r in compute_course_xp_and_leaderboard(db, course_id, period="overall", show_email=True)}
 
-    return [
+    out = [
         {
             "membership_id": m.id,
             "user_id": u.id,
+            "student_code": f"STU-{u.id:04d}",
             "name": u.name,
             "email": u.email,
+            "roll_number": m.roll_number,
+            "course_id": course.id,
+            "course_name": course.name,
+            "department": course.department,
+            "academic_year": course.academic_year,
+            "division": course.division,
             "enrollment_status": m.enrollment_status,
+            "is_active": u.is_active is not False,
+            "account_status": "deactivated" if u.is_active is False else ("active" if u.password_hash else "invited"),
             "joined_at": m.joined_at,
             "course_xp": lb_map.get(u.id, {}).get("xp", 0),
             "course_rank": lb_map.get(u.id, {}).get("rank"),
@@ -652,6 +776,95 @@ def list_course_students(
         }
         for m, u in rows
     ]
+    if sort_by == "name":
+        out.sort(key=lambda r: r["name"].lower())
+    elif sort_by == "xp":
+        out.sort(key=lambda r: (-r["course_xp"], roll_number_sort_key(r["roll_number"]), r["name"].lower()))
+    else:
+        out.sort(key=lambda r: (roll_number_sort_key(r["roll_number"]), r["name"].lower()))
+    return out
+
+
+@router.put("/{course_id}/students/{student_id}/roll-number")
+def set_course_student_roll_number(
+    course_id: int,
+    student_id: int,
+    payload: RollNumberUpdateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_teacher),
+):
+    """Assign, edit, or clear a student's official academic roll number within this course/class/division."""
+    require_course_teacher(db, course_id, current_user, require_edit=True)
+    res = assign_student_roll_number(
+        db,
+        course_id=course_id,
+        student_id=student_id,
+        roll_number=payload.roll_number,
+    )
+    db.commit()
+    audit(
+        "student_roll_number_updated",
+        ip=client_ip(request),
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        target_id=student_id,
+        course_id=course_id,
+        previous_roll_number=res["previous_roll_number"],
+        roll_number=res["roll_number"],
+    )
+    return res
+
+
+@router.post("/{course_id}/students/roll-numbers/bulk")
+def bulk_set_course_roll_numbers(
+    course_id: int,
+    payload: RollNumberBulkAssignRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_teacher),
+):
+    """Bulk assign or update roll numbers for students enrolled in this course/class/division."""
+    require_course_teacher(db, course_id, current_user, require_edit=True)
+    res = bulk_assign_roll_numbers(
+        db,
+        course_id=course_id,
+        entries=[e.model_dump() for e in payload.entries],
+    )
+    db.commit()
+    audit(
+        "student_roll_numbers_bulk_updated",
+        ip=client_ip(request),
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        target_id=course_id,
+        updated_count=res["updated_count"],
+        error_count=res["error_count"],
+    )
+    return res
+
+
+@router.post("/{course_id}/students/resolve-selection")
+def preview_roll_number_selection(
+    course_id: int,
+    payload: ResolveSelectionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_teacher),
+):
+    """Preview eligible students for roll-number-based task assignment (individual | range | entire_class | multiple)."""
+    require_course_teacher(db, course_id, current_user)
+    raw_rolls = payload.roll_numbers if payload.roll_numbers is not None else payload.roll_numbers_text
+    return resolve_roll_number_selection(
+        db,
+        course_id=course_id,
+        mode=payload.mode,
+        student_ids=payload.student_ids,
+        roll_numbers=raw_rolls,
+        range_start=payload.range_start,
+        range_end=payload.range_end,
+        activity_type=payload.activity_type,
+        activity_id=payload.activity_id,
+    )
 
 
 @router.get("/{course_id}/available-students")

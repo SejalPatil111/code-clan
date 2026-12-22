@@ -15,10 +15,12 @@ import {
   Mail,
 } from "lucide-react";
 import {
+  adminEnrollStudent,
   changeUserRole,
   createUser,
   deactivateUser,
   fetchAdminUsers,
+  fetchCourses,
   fetchManagedUsers,
   issueUserResetCode,
   reactivateUser,
@@ -55,14 +57,27 @@ export default function UserManagement({ currentUser }) {
   const [query, setQuery] = useState("");
   const [roleFilter, setRoleFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [onlyUnassignedRoll, setOnlyUnassignedRoll] = useState(false);
 
+  const [courses, setCourses] = useState([]);
   const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({ name: "", email: "", role: "student" });
+  const [form, setForm] = useState({ name: "", email: "", role: "student", course_id: "", roll_number: "" });
   const [isCreating, setIsCreating] = useState(false);
+
+  const [enrollTarget, setEnrollTarget] = useState(null);
+  const [enrollCourseId, setEnrollCourseId] = useState("");
+  const [enrollRollNumber, setEnrollRollNumber] = useState("");
+  const [enrolling, setEnrolling] = useState(false);
 
   const [issued, setIssued] = useState(null); // { kind, email, role, code, expiresAt, emailSent, emailStatus, emailMessage }
   const [copied, setCopied] = useState(false);
   const [busyId, setBusyId] = useState(null);
+
+  useEffect(() => {
+    fetchCourses({ status: "active" })
+      .then((rows) => setCourses(rows || []))
+      .catch(() => {});
+  }, []);
 
   const fetchData = useCallback(async () => {
     try {
@@ -113,14 +128,17 @@ export default function UserManagement({ currentUser }) {
     const q = query.trim().toLowerCase();
     return users.filter((u) => {
       if (statusFilter && u.status !== statusFilter) return false;
+      if (onlyUnassignedRoll && (u.role !== "student" || u.roll_number)) return false;
       if (!q) return true;
       return (
         u.name.toLowerCase().includes(q) ||
         u.email.toLowerCase().includes(q) ||
-        u.role.toLowerCase().includes(q)
+        u.role.toLowerCase().includes(q) ||
+        (u.roll_number && u.roll_number.toLowerCase().includes(q)) ||
+        (u.course_name && u.course_name.toLowerCase().includes(q))
       );
     });
-  }, [users, query, statusFilter]);
+  }, [users, query, statusFilter, onlyUnassignedRoll]);
 
   const counts = useMemo(() => {
     const c = { active: 0, deactivated: 0, invited: 0, invite_expired: 0, not_invited: 0 };
@@ -148,17 +166,59 @@ export default function UserManagement({ currentUser }) {
     e.preventDefault();
     setError(null);
     setNotice(null);
+    if (form.role === "student" && form.course_id && !form.roll_number.trim()) {
+      setError("Official roll number is required when enrolling a student into an academic class.");
+      return;
+    }
     setIsCreating(true);
     try {
-      const res = await createUser({ name: form.name.trim(), email: form.email.trim(), role: form.role });
+      const res = await createUser({
+        name: form.name.trim(),
+        email: form.email.trim(),
+        role: form.role,
+        course_id: form.role === "student" && form.course_id ? Number(form.course_id) : null,
+        roll_number: form.role === "student" && form.roll_number.trim() ? form.roll_number.trim() : null,
+      });
       showCode("invite", res);
-      setForm({ name: "", email: "", role: "student" });
+      setForm({ name: "", email: "", role: "student", course_id: "", roll_number: "" });
       setShowForm(false);
       load();
     } catch (err) {
       setError(err.message);
     } finally {
       setIsCreating(false);
+    }
+  };
+
+  const openEnrollModal = (u) => {
+    const defCid = u.course_id || courses[0]?.id || "";
+    setEnrollTarget(u);
+    setEnrollCourseId(defCid ? String(defCid) : "");
+    setEnrollRollNumber(u.roll_number || "");
+    setError(null);
+    setNotice(null);
+  };
+
+  const handleAdminEnrollSubmit = async (e) => {
+    e.preventDefault();
+    if (!enrollTarget || !enrollCourseId || !enrollRollNumber.trim()) {
+      setError("Please select a class/course and enter a valid official roll number.");
+      return;
+    }
+    setEnrolling(true);
+    setError(null);
+    try {
+      const updated = await adminEnrollStudent(enrollTarget.id, {
+        course_id: Number(enrollCourseId),
+        roll_number: enrollRollNumber.trim(),
+      });
+      setNotice(`Assigned Roll No. ${updated.roll_number} (${updated.course_name}) to ${updated.name}.`);
+      setEnrollTarget(null);
+      load();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setEnrolling(false);
     }
   };
 
@@ -277,6 +337,16 @@ export default function UserManagement({ currentUser }) {
             <option value="invite_expired">Invite expired</option>
             <option value="not_invited">No invite</option>
           </select>
+          {isAdmin && (
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12.5, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={onlyUnassignedRoll}
+                onChange={(e) => setOnlyUnassignedRoll(e.target.checked)}
+              />
+              Unassigned Roll No. Only
+            </label>
+          )}
           <button
             type="button"
             className="btn btn-primary"
@@ -342,6 +412,40 @@ export default function UserManagement({ currentUser }) {
               <UserPlus size={14} /> {isCreating ? "Creating..." : "Generate invite"}
             </button>
           </div>
+          {form.role === "student" && courses.length > 0 && (
+            <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 10, marginTop: 10 }}>
+              <div>
+                <label className="form-label" style={{ fontSize: 12 }}>
+                  Assign Course / Class &amp; Division (Optional during invite, required if assigning roll no.)
+                </label>
+                <select
+                  className="form-select"
+                  value={form.course_id}
+                  onChange={(e) => setForm({ ...form, course_id: e.target.value })}
+                >
+                  <option value="">— Enroll into class later —</option>
+                  {courses.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.academic_year} · Div {c.division || "All"})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="form-label" style={{ fontSize: 12 }}>
+                  Official Roll Number {form.course_id ? "*" : ""}
+                </label>
+                <input
+                  className="form-input"
+                  placeholder="e.g. 1 or CS-01"
+                  required={Boolean(form.course_id)}
+                  disabled={!form.course_id}
+                  value={form.roll_number}
+                  onChange={(e) => setForm({ ...form, roll_number: e.target.value })}
+                />
+              </div>
+            </div>
+          )}
         </form>
       )}
 
@@ -436,6 +540,7 @@ export default function UserManagement({ currentUser }) {
               <tr>
                 <th>User</th>
                 <th>Role</th>
+                {isAdmin && <th>Roll No. / Class</th>}
                 <th>Status</th>
                 {isAdmin && <th>Submissions</th>}
                 <th>Created</th>
@@ -461,6 +566,27 @@ export default function UserManagement({ currentUser }) {
                         {u.role === "admin" && <ShieldCheck size={13} />} {ROLE_LABEL[u.role] || u.role}
                       </span>
                     </td>
+                    {isAdmin && (
+                      <td style={{ fontSize: 12.5 }}>
+                        {u.role === "student" ? (
+                          <div>
+                            <span
+                              className={`badge ${u.roll_number ? "badge-easy" : "badge-medium"}`}
+                              style={{ fontFamily: "monospace" }}
+                            >
+                              {u.roll_number || "Unassigned"}
+                            </span>
+                            {u.course_name && (
+                              <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
+                                {u.course_name}{u.academic_year ? ` · ${u.academic_year}` : ""}{u.division ? ` · Div ${u.division}` : ""}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                    )}
                     <td>
                       <span className={meta.cls}>{meta.label}</span>
                       {u.reset_pending && !isDeactivated && (
@@ -493,6 +619,18 @@ export default function UserManagement({ currentUser }) {
                               <UserPlus size={13} /> Invite
                             </button>
                           )
+                        )}
+
+                        {isAdmin && u.role === "student" && !isDeactivated && (
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={() => openEnrollModal(u)}
+                            disabled={busyId === u.id}
+                            title="Enroll in class and assign/edit official roll number"
+                          >
+                            {u.roll_number ? "Edit Roll No." : "Assign Roll No."}
+                          </button>
                         )}
 
                         {isAdmin && !isSelf && u.role === "student" && !isDeactivated && (
@@ -539,6 +677,59 @@ export default function UserManagement({ currentUser }) {
               })}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {/* Admin Roll Number & Class Enrollment Modal */}
+      {enrollTarget && (
+        <div className="modal-backdrop" onClick={() => setEnrollTarget(null)}>
+          <div className="modal-card" style={{ maxWidth: 460, width: "95%" }} onClick={(e) => e.stopPropagation()}>
+            <div className="section-head" style={{ marginBottom: 12 }}>
+              <h3 style={{ margin: 0, fontSize: 17 }}>Assign Class &amp; Official Roll Number</h3>
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => setEnrollTarget(null)}>
+                <X size={14} />
+              </button>
+            </div>
+            <p style={{ fontSize: 12.5, color: "var(--text-muted)", marginBottom: 12 }}>
+              Student: <strong>{enrollTarget.name}</strong> ({enrollTarget.email}) · ID: STU-{String(enrollTarget.id).padStart(4, "0")}
+            </p>
+            <form onSubmit={handleAdminEnrollSubmit} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div>
+                <label className="form-label">Course / Class / Academic Year / Division *</label>
+                <select
+                  className="form-select"
+                  required
+                  value={enrollCourseId}
+                  onChange={(e) => setEnrollCourseId(e.target.value)}
+                >
+                  <option value="">— Select Class / Course —</option>
+                  {courses.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.academic_year} · Div {c.division || "All"})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="form-label">Official Roll Number *</label>
+                <input
+                  className="form-input"
+                  required
+                  placeholder="e.g. 1 or CS-01"
+                  value={enrollRollNumber}
+                  onChange={(e) => setEnrollRollNumber(e.target.value)}
+                />
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                <button type="button" className="btn btn-outline" onClick={() => setEnrollTarget(null)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={enrolling}>
+                  {enrolling ? "Saving…" : "Save Roll Number"}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>

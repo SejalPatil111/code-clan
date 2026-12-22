@@ -23,6 +23,8 @@ from app.auth import require_admin
 from app.database import get_db
 from app.models import Submission, User
 from app.rate_limit import client_ip
+from app.services.courses import enroll_students_in_course, get_course_or_404
+from app.services.roll_numbers import assign_student_roll_number, get_student_roll_map
 
 router = APIRouter(prefix="/admin/users", tags=["Admin User Management"])
 
@@ -36,9 +38,20 @@ class AdminUserEntry(BaseModel):
     role: str
     is_active: bool
     account_status: str  # active | deactivated | invited | invite_expired | not_invited
+    roll_number: Optional[str] = None
+    course_id: Optional[int] = None
+    course_name: Optional[str] = None
+    academic_year: Optional[str] = None
+    division: Optional[str] = None
+    department: Optional[str] = None
     created_at: Optional[datetime] = None
     deactivated_at: Optional[datetime] = None
     submission_count: int = 0
+
+
+class AdminEnrollStudentRequest(BaseModel):
+    course_id: int
+    roll_number: str = Field(..., min_length=1, max_length=40)
 
 
 class AdminUserList(BaseModel):
@@ -62,10 +75,18 @@ def _status_of(u: User) -> str:
     return "invited"
 
 
-def _entry(u: User, submissions: int = 0) -> AdminUserEntry:
+def _entry(u: User, submissions: int = 0, roll_info: Optional[dict] = None) -> AdminUserEntry:
+    ri = roll_info or {}
     return AdminUserEntry(
         id=u.id, name=u.name, email=u.email, role=u.role, is_active=u.is_active is not False,
-        account_status=_status_of(u), created_at=u.created_at, deactivated_at=u.deactivated_at,
+        account_status=_status_of(u),
+        roll_number=ri.get("roll_number"),
+        course_id=ri.get("course_id"),
+        course_name=ri.get("course_name"),
+        academic_year=ri.get("academic_year"),
+        division=ri.get("division"),
+        department=ri.get("department"),
+        created_at=u.created_at, deactivated_at=u.deactivated_at,
         submission_count=submissions,
     )
 
@@ -121,7 +142,45 @@ def list_users(
     counts = dict(
         db.query(Submission.user_id, func.count(Submission.id)).filter(Submission.user_id.in_(ids)).group_by(Submission.user_id).all()
     ) if ids else {}
-    return AdminUserList(total=total, items=[_entry(u, counts.get(u.id, 0)) for u in rows])
+    stu_ids = [u.id for u in rows if u.role == "student"]
+    roll_map = get_student_roll_map(db, stu_ids) if stu_ids else {}
+    return AdminUserList(total=total, items=[_entry(u, counts.get(u.id, 0), roll_map.get(u.id)) for u in rows])
+
+
+@router.post("/{user_id}/enroll", response_model=AdminUserEntry)
+def enroll_student_with_roll_number(
+    user_id: int,
+    body: AdminEnrollStudentRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Admin-only: enroll an existing student into an academic class/course and assign their official roll number."""
+    target = _get_target(db, user_id)
+    if target.role != "student":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only student accounts can be enrolled with roll numbers.")
+    course = get_course_or_404(db, body.course_id)
+    enroll_students_in_course(db, course.id, [target.id])
+    res = assign_student_roll_number(
+        db,
+        course_id=course.id,
+        student_id=target.id,
+        roll_number=body.roll_number,
+    )
+    db.commit()
+    db.refresh(target)
+    audit(
+        "admin_student_enrolled_roll_number",
+        ip=client_ip(request),
+        actor_id=admin.id,
+        actor_role=admin.role,
+        target_id=target.id,
+        course_id=course.id,
+        roll_number=res["roll_number"],
+    )
+    n = db.query(func.count(Submission.id)).filter(Submission.user_id == target.id).scalar() or 0
+    ri = get_student_roll_map(db, [target.id], course_id=course.id).get(target.id)
+    return _entry(target, n, ri)
 
 
 @router.get("/{user_id}", response_model=AdminUserEntry)

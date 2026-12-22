@@ -70,6 +70,8 @@ import AccountSecurityModal from "./components/AccountSecurityModal";
 import ActivityEditModal from "./components/ActivityEditModal";
 import ProctoringSummaryModal from "./components/ProctoringSummaryModal";
 import PenaltySettingsPanel from "./components/PenaltySettingsPanel";
+import ProblemSearchSelector from "./components/ProblemSearchSelector";
+import RollNumberAssignmentSelector from "./components/RollNumberAssignmentSelector";
 import { defaultPenaltyForm, normalizePenaltyForApi } from "./components/penaltyHelpers";
 
 // Route-level code splitting for heavy modules (Monaco IDE, Analytics, Courses, AI Mentor)
@@ -314,8 +316,11 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
   const [testPenalty, setTestPenalty] = useState(() => defaultPenaltyForm("coding_test"));
   const [teacherCourses, setTeacherCourses] = useState([]);
   const [assignmentCourseIds, setAssignmentCourseIds] = useState([]);
-  const [practicalCourseIds, setPracticalCourseIds] = useState([]);
   const [testCourseIds, setTestCourseIds] = useState([]);
+  const [assignmentRollSelection, setAssignmentRollSelection] = useState(null);
+  const [bulkPracticalRollSelection, setBulkPracticalRollSelection] = useState(null);
+  const [practicalAssignTab, setPracticalAssignTab] = useState("roll_range");
+  const [testRollSelection, setTestRollSelection] = useState(null);
 
   useEffect(() => {
     if (!isTeacher) return;
@@ -971,18 +976,6 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
     }
   };
 
-  const toggleProblemSelection = (id) => {
-    setNewAssignment((prev) => {
-      const exists = prev.selectedProblemIds.includes(id);
-      return {
-        ...prev,
-        selectedProblemIds: exists
-          ? prev.selectedProblemIds.filter((p) => p !== id)
-          : [...prev.selectedProblemIds, id],
-      };
-    });
-  };
-
   const toggleStudentSelection = (id) => {
     setNewAssignment((prev) => {
       const exists = prev.selectedStudentIds.includes(id);
@@ -1012,8 +1005,12 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
       return;
     }
 
-    if (newAssignment.selectedStudentIds.length === 0 && assignmentCourseIds.length === 0) {
-      setAssignmentFormMsg({ type: "error", text: "Please assign at least one student or select a course." });
+    if (
+      newAssignment.selectedStudentIds.length === 0 &&
+      assignmentCourseIds.length === 0 &&
+      !assignmentRollSelection
+    ) {
+      setAssignmentFormMsg({ type: "error", text: "Please assign at least one student, course, or roll-number selection." });
       return;
     }
 
@@ -1031,6 +1028,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
         problem_ids: newAssignment.selectedProblemIds,
         student_ids: newAssignment.selectedStudentIds,
         course_ids: assignmentCourseIds,
+        roll_number_selection: assignmentRollSelection,
         penalty_policy: normalizePenaltyForApi(assignmentPenalty),
       };
 
@@ -1050,6 +1048,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
       });
       setAssignmentPenalty(defaultPenaltyForm("assignment"));
       setAssignmentCourseIds([]);
+      setAssignmentRollSelection(null);
       await loadAssignments();
     } catch (err) {
       setAssignmentFormMsg({ type: "error", text: "Error creating assignment: " + err.message });
@@ -1059,18 +1058,6 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
   };
 
   // Teacher Test Creation Handlers
-  const toggleTestProblemSelection = (id) => {
-    setNewCodingTest((prev) => {
-      const exists = prev.selectedProblemIds.includes(id);
-      return {
-        ...prev,
-        selectedProblemIds: exists
-          ? prev.selectedProblemIds.filter((p) => p !== id)
-          : [...prev.selectedProblemIds, id],
-      };
-    });
-  };
-
   const handleAddCustomProblemToTest = (e) => {
     e.preventDefault();
     if (!newTestCustomProblem.title.trim() || !newTestCustomProblem.description.trim()) {
@@ -1125,13 +1112,14 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
         problem_ids: newCodingTest.selectedProblemIds,
         custom_problems: testCustomProblems,
         course_ids: testCourseIds,
+        roll_number_selection: testRollSelection,
         penalty_policy: normalizePenaltyForApi(testPenalty),
       };
 
       const res = await createCodingTest(payload);
       setTestFormMsg({
         type: "success",
-        text: `Coding Test "${res.title}" published with ${res.problems?.length || totalSelectedCount} questions! It is now available to all students.`,
+        text: `Coding Test "${res.title}" published with ${res.problems?.length || totalSelectedCount} questions!${res.is_restricted_assignment ? ` Assigned to ${res.enrolled_count} selected student(s).` : " It is now available to students."}`,
       });
       setNewCodingTest({
         title: "",
@@ -1143,6 +1131,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
       setTestCustomProblems([]);
       setTestPenalty(defaultPenaltyForm("coding_test"));
       setTestCourseIds([]);
+      setTestRollSelection(null);
       await loadCodingTests();
       await loadProblems(); // Refresh problems list since new custom questions were created
     } catch (err) {
@@ -1507,23 +1496,6 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
   };
 
   // Academic Practical Creation & Tracking Handlers
-  const togglePracticalStudentSelection = (id) => {
-    setNewPractical((prev) => {
-      const exists = prev.selectedStudentIds.includes(id);
-      return {
-        ...prev,
-        selectedStudentIds: exists
-          ? prev.selectedStudentIds.filter((s) => s !== id)
-          : [...prev.selectedStudentIds, id],
-      };
-    });
-  };
-
-  const selectAllPracticalStudents = () => {
-    const stuIds = usersList.filter((u) => u.role === "student").map((s) => s.id);
-    setNewPractical((prev) => ({ ...prev, selectedStudentIds: stuIds }));
-  };
-
   const handleCreatePracticalSubmit = async (e) => {
     e.preventDefault();
     setPracticalFormMsg(null);
@@ -1546,14 +1518,14 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
         start_date: newPractical.start_date ? new Date(newPractical.start_date).toISOString() : null,
         deadline: newPractical.deadline ? new Date(newPractical.deadline).toISOString() : null,
         max_marks: parseFloat(newPractical.max_marks) || 10.0,
-        student_ids: newPractical.selectedStudentIds,
-        course_ids: practicalCourseIds,
+        student_ids: [],
+        course_ids: [],
         penalty_policy: normalizePenaltyForApi(practicalPenalty),
       };
       const res = await createPractical(payload);
       setPracticalFormMsg({
         type: "success",
-        text: `Practical #${res.practical_number}: "${res.title}" (${res.subject_name}) created and assigned to ${res.assigned_count} student(s)!`,
+        text: `Practical #${res.practical_number}: "${res.title}" (${res.subject_name}) created! Go to "3. Assign Practicals" to assign it to students.`,
       });
       setNewPractical((prev) => ({
         practical_number: (parseInt(prev.practical_number, 10) || 1) + 1,
@@ -1567,10 +1539,9 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
         start_date: "",
         deadline: "",
         max_marks: 10,
-        selectedStudentIds: prev.selectedStudentIds,
+        selectedStudentIds: [],
       }));
       setPracticalPenalty(defaultPenaltyForm("practical"));
-      setPracticalCourseIds([]);
       await loadPracticals();
     } catch (err) {
       setPracticalFormMsg({ type: "error", text: "Error creating practical: " + err.message });
@@ -1615,8 +1586,8 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
       setBulkPracticalMsg({ type: "error", text: "Please select at least one practical to assign." });
       return;
     }
-    if (bulkPracticalAssign.selectedStudentIds.length === 0) {
-      setBulkPracticalMsg({ type: "error", text: "Please select at least one student." });
+    if (bulkPracticalAssign.selectedStudentIds.length === 0 && !bulkPracticalRollSelection) {
+      setBulkPracticalMsg({ type: "error", text: "Please select at least one student or roll-number selection." });
       return;
     }
 
@@ -1625,13 +1596,15 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
       const res = await bulkAssignPracticals({
         practical_ids: bulkPracticalAssign.selectedPracticalIds,
         student_ids: bulkPracticalAssign.selectedStudentIds,
+        roll_number_selection: bulkPracticalRollSelection,
         deadline: bulkPracticalAssign.deadline ? new Date(bulkPracticalAssign.deadline).toISOString() : null,
         objectives: bulkPracticalAssign.objectives?.trim() || null,
       });
       setBulkPracticalMsg({
         type: "success",
-        text: `Successfully assigned ${res.length} practical(s) to ${bulkPracticalAssign.selectedStudentIds.length} student(s)!`,
+        text: `Successfully assigned ${res.length} practical(s)!`,
       });
+      setBulkPracticalRollSelection(null);
       setBulkPracticalAssign({
         selectedPracticalIds: [],
         selectedStudentIds: [],
@@ -4743,68 +4716,14 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                           </label>
                         </div>
 
-                        {/* SELECT PROBLEMS GRID */}
-                        <div style={{ marginTop: 12, marginBottom: 20 }}>
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-                            <label className="form-label" style={{ margin: 0 }}>
-                              Select Problems to Include ({newAssignment.selectedProblemIds.length} Selected) *
-                            </label>
-                            <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                              {problems.length} problems available
-                            </span>
-                          </div>
-
-                          <div
-                            style={{
-                              display: "grid",
-                              gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
-                              gap: 10,
-                              maxHeight: 220,
-                              overflowY: "auto",
-                              padding: 10,
-                              backgroundColor: "#f8fafc",
-                              borderRadius: 8,
-                              border: "1px solid var(--border-light)",
-                            }}
-                          >
-                            {problems.map((prob) => {
-                              const isSelected = newAssignment.selectedProblemIds.includes(prob.id);
-                              return (
-                                <div
-                                  key={prob.id}
-                                  onClick={() => toggleProblemSelection(prob.id)}
-                                  style={{
-                                    padding: "10px 12px",
-                                    borderRadius: 6,
-                                    border: isSelected ? "2px solid var(--primary)" : "1px solid var(--border-light)",
-                                    backgroundColor: isSelected ? "#eff6ff" : "white",
-                                    cursor: "pointer",
-                                    display: "flex",
-                                    alignItems: "center",
-                                    gap: 10,
-                                  }}
-                                >
-                                  {isSelected ? (
-                                    <CheckSquare size={18} color="var(--primary)" />
-                                  ) : (
-                                    <Square size={18} color="var(--text-muted)" />
-                                  )}
-                                  <div style={{ flex: 1, minWidth: 0 }}>
-                                    <div style={{ fontSize: 13, fontWeight: 600, color: "var(--text-main)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                      {prob.title}
-                                    </div>
-                                    <div style={{ display: "flex", gap: 6, marginTop: 2 }}>
-                                      <span className={`badge badge-${prob.difficulty.toLowerCase()}`} style={{ fontSize: 10, padding: "1px 5px" }}>
-                                        {prob.difficulty}
-                                      </span>
-                                      <span style={{ fontSize: 11, color: "var(--text-muted)" }}>{prob.topic}</span>
-                                    </div>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
+                        {/* SEARCH & SELECT EXISTING PROBLEMS */}
+                        <ProblemSearchSelector
+                          problems={problems}
+                          multiple={true}
+                          selectedIds={newAssignment.selectedProblemIds}
+                          onChange={(ids) => setNewAssignment((prev) => ({ ...prev, selectedProblemIds: ids }))}
+                          label="Search & Select Existing Problems to Include *"
+                        />
 
                         {/* SELECT STUDENTS GRID */}
                         <div style={{ marginTop: 12, marginBottom: 20 }}>
@@ -4892,6 +4811,16 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                             ))}
                           </div>
                         </div>
+                      )}
+
+                      {teacherCourses.length > 0 && (
+                        <RollNumberAssignmentSelector
+                          courses={teacherCourses}
+                          activityType="assignment"
+                          value={assignmentRollSelection}
+                          onChange={(sel) => setAssignmentRollSelection(sel)}
+                          label="Assign by Roll Number / Class / Range / Entire Class"
+                        />
                       )}
 
                       <PenaltySettingsPanel
@@ -5054,116 +4983,23 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                           </div>
                         </div>
 
-                        <div className="form-group">
-                          <label className="form-label">Associated Coding Problem (Optional — links automated code evaluation)</label>
-                          <select
-                            className="form-select"
-                            value={newPractical.problem_id}
-                            onChange={(e) => setNewPractical({ ...newPractical, problem_id: e.target.value })}
-                          >
-                            <option value="">— None (Manual / Lab Report Submission) —</option>
-                            {problems.map((p) => (
-                              <option key={p.id} value={p.id}>
-                                #{p.id} — {p.title} ({p.difficulty} • {p.topic})
-                              </option>
-                            ))}
-                          </select>
-                        </div>
+                        <ProblemSearchSelector
+                          problems={problems}
+                          multiple={false}
+                          selectedId={newPractical.problem_id}
+                          onChange={(pid) => setNewPractical((prev) => ({ ...prev, problem_id: pid }))}
+                          label="Search & Link Existing Coding Problem (Optional — for automated evaluation)"
+                        />
 
-                        {/* ASSIGN STUDENTS */}
-                        <div style={{ marginTop: 12, marginBottom: 20 }}>
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-                            <label className="form-label" style={{ margin: 0 }}>
-                              Assign to Students ({newPractical.selectedStudentIds.length} Selected)
-                            </label>
-                            <button
-                              type="button"
-                              className="btn btn-outline"
-                              style={{ padding: "2px 8px", fontSize: 11 }}
-                              onClick={selectAllPracticalStudents}
-                            >
-                              Select All Enrolled Students
-                            </button>
-                          </div>
+                        <PenaltySettingsPanel
+                          activityType="practical"
+                          value={practicalPenalty}
+                          onChange={setPracticalPenalty}
+                        />
 
-                          <div
-                            style={{
-                              display: "grid",
-                              gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))",
-                              gap: 10,
-                              maxHeight: 170,
-                              overflowY: "auto",
-                              padding: 10,
-                              backgroundColor: "#f8fafc",
-                              borderRadius: 8,
-                              border: "1px solid var(--border-light)",
-                            }}
-                          >
-                            {studentUsers.map((stu) => {
-                              const isSelected = newPractical.selectedStudentIds.includes(stu.id);
-                              return (
-                                <div
-                                  key={stu.id}
-                                  onClick={() => togglePracticalStudentSelection(stu.id)}
-                                  style={{
-                                    padding: "8px 12px",
-                                    borderRadius: 6,
-                                    border: isSelected ? "2px solid var(--primary)" : "1px solid var(--border-light)",
-                                    backgroundColor: isSelected ? "#eff6ff" : "white",
-                                    cursor: "pointer",
-                                    display: "flex",
-                                    alignItems: "center",
-                                    gap: 10,
-                                  }}
-                                >
-                                  {isSelected ? (
-                                    <CheckSquare size={18} color="var(--primary)" />
-                                  ) : (
-                                    <Square size={18} color="var(--text-muted)" />
-                                  )}
-                                  <div>
-                                    <div style={{ fontSize: 13, fontWeight: 600, color: "var(--text-main)" }}>
-                                      {stu.name}
-                                    </div>
-                                    <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{stu.email}</div>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                          {teacherCourses.length > 0 && (
-                        <div className="form-group" style={{ marginTop: 12 }}>
-                          <label className="form-label">Assign to Courses / Classes (auto-enrolls all course students)</label>
-                          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                            {teacherCourses.map((c) => (
-                              <label key={c.id} style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, padding: "4px 10px", border: "1px solid var(--border)", borderRadius: 8 }}>
-                                <input
-                                  type="checkbox"
-                                  checked={practicalCourseIds.includes(c.id)}
-                                  onChange={() =>
-                                    setPracticalCourseIds((prev) =>
-                                      prev.includes(c.id) ? prev.filter((x) => x !== c.id) : [...prev, c.id]
-                                    )
-                                  }
-                                />
-                                {c.name} ({c.student_count})
-                              </label>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      <PenaltySettingsPanel
-                        activityType="practical"
-                        value={practicalPenalty}
-                        onChange={setPracticalPenalty}
-                      />
-
-                      <button type="submit" className="btn btn-primary" disabled={isSubmittingNewPractical} style={{ marginTop: 12 }}>
-                            <PlusCircle size={16} /> {isSubmittingNewPractical ? "Saving..." : "Create & Assign Academic Practical"}
+                        <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
+                          <button type="submit" className="btn btn-primary" disabled={isSubmittingNewPractical}>
+                            <PlusCircle size={16} /> {isSubmittingNewPractical ? "Saving..." : "Create Academic Practical"}
                           </button>
                         </div>
                       </form>
@@ -5278,65 +5114,102 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                           </div>
                         </div>
 
-                        <div style={{ marginBottom: 18 }}>
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-                            <label className="form-label" style={{ margin: 0 }}>
-                              2. Select Students ({bulkPracticalAssign.selectedStudentIds.length} Selected) *
-                            </label>
-                            <button
-                              type="button"
-                              className="btn btn-outline"
-                              style={{ padding: "2px 8px", fontSize: 11 }}
-                              onClick={selectAllBulkPracticalStudents}
-                            >
-                              Select All Enrolled Students
-                            </button>
-                          </div>
-
-                          <div
-                            style={{
-                              display: "grid",
-                              gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))",
-                              gap: 10,
-                              maxHeight: 170,
-                              overflowY: "auto",
-                              padding: 10,
-                              backgroundColor: "#f8fafc",
-                              borderRadius: 8,
-                              border: "1px solid var(--border-light)",
-                            }}
+                        <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+                          <button
+                            type="button"
+                            className={`btn btn-sm ${practicalAssignTab === "roll_range" ? "btn-primary" : "btn-outline"}`}
+                            onClick={() => setPracticalAssignTab("roll_range")}
                           >
-                            {studentUsers.map((stu) => {
-                              const isSel = bulkPracticalAssign.selectedStudentIds.includes(stu.id);
-                              return (
-                                <div
-                                  key={stu.id}
-                                  onClick={() => toggleBulkPracticalStudentId(stu.id)}
-                                  style={{
-                                    padding: "8px 12px",
-                                    borderRadius: 6,
-                                    border: isSel ? "2px solid var(--primary)" : "1px solid var(--border-light)",
-                                    backgroundColor: isSel ? "#eff6ff" : "white",
-                                    cursor: "pointer",
-                                    display: "flex",
-                                    alignItems: "center",
-                                    gap: 10,
-                                  }}
-                                >
-                                  {isSel ? (
-                                    <CheckSquare size={18} color="var(--primary)" />
-                                  ) : (
-                                    <Square size={18} color="var(--text-muted)" />
-                                  )}
-                                  <div>
-                                    <div style={{ fontSize: 13, fontWeight: 600 }}>{stu.name}</div>
-                                    <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{stu.email}</div>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
+                            Assign by Roll Number Range
+                          </button>
+                          <button
+                            type="button"
+                            className={`btn btn-sm ${practicalAssignTab === "manual" ? "btn-primary" : "btn-outline"}`}
+                            onClick={() => setPracticalAssignTab("manual")}
+                          >
+                            Select Individual Students ({bulkPracticalAssign.selectedStudentIds.length})
+                          </button>
                         </div>
+
+                        {practicalAssignTab === "roll_range" && (
+                          <div style={{ marginBottom: 16 }}>
+                            {teacherCourses.length > 0 ? (
+                              <RollNumberAssignmentSelector
+                                courses={teacherCourses}
+                                activityType="practical"
+                                value={bulkPracticalRollSelection || { mode: "range" }}
+                                onChange={(sel) => setBulkPracticalRollSelection(sel)}
+                                label="Assign by Roll Number Range (Class / Division / Academic Year)"
+                              />
+                            ) : (
+                              <div className="empty-state" style={{ padding: 14 }}>
+                                Create a Course / Class first to assign practicals by roll number range.
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {practicalAssignTab === "manual" && (
+                          <div style={{ marginBottom: 18 }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                              <label className="form-label" style={{ margin: 0 }}>
+                                2. Select Students ({bulkPracticalAssign.selectedStudentIds.length} Selected) *
+                              </label>
+                              <button
+                                type="button"
+                                className="btn btn-outline"
+                                style={{ padding: "2px 8px", fontSize: 11 }}
+                                onClick={selectAllBulkPracticalStudents}
+                              >
+                                Select All Enrolled Students
+                              </button>
+                            </div>
+
+                            <div
+                              style={{
+                                display: "grid",
+                                gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))",
+                                gap: 10,
+                                maxHeight: 170,
+                                overflowY: "auto",
+                                padding: 10,
+                                backgroundColor: "#f8fafc",
+                                borderRadius: 8,
+                                border: "1px solid var(--border-light)",
+                              }}
+                            >
+                              {studentUsers.map((stu) => {
+                                const isSel = bulkPracticalAssign.selectedStudentIds.includes(stu.id);
+                                return (
+                                  <div
+                                    key={stu.id}
+                                    onClick={() => toggleBulkPracticalStudentId(stu.id)}
+                                    style={{
+                                      padding: "8px 12px",
+                                      borderRadius: 6,
+                                      border: isSel ? "2px solid var(--primary)" : "1px solid var(--border-light)",
+                                      backgroundColor: isSel ? "#eff6ff" : "white",
+                                      cursor: "pointer",
+                                      display: "flex",
+                                      alignItems: "center",
+                                      gap: 10,
+                                    }}
+                                  >
+                                    {isSel ? (
+                                      <CheckSquare size={18} color="var(--primary)" />
+                                    ) : (
+                                      <Square size={18} color="var(--text-muted)" />
+                                    )}
+                                    <div>
+                                      <div style={{ fontSize: 13, fontWeight: 600 }}>{stu.name}</div>
+                                      <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{stu.email}</div>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
 
                         <div style={{ display: "flex", justifyContent: "flex-end" }}>
                           <button type="submit" className="btn btn-primary" disabled={isSubmittingBulkPractical}>
@@ -6085,68 +5958,14 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                         </div>
                       )}
 
-                      {/* PREDEFINED PROBLEMS CHECKLIST */}
-                      <div>
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-                          <label className="form-label" style={{ margin: 0 }}>
-                            Select from Predefined Question Bank ({newCodingTest.selectedProblemIds.length} Selected)
-                          </label>
-                          <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                            {problems.length} existing problems available
-                          </span>
-                        </div>
-
-                        <div
-                          style={{
-                            display: "grid",
-                            gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
-                            gap: 10,
-                            maxHeight: 220,
-                            overflowY: "auto",
-                            padding: 10,
-                            backgroundColor: "#f8fafc",
-                            borderRadius: 8,
-                            border: "1px solid var(--border-light)",
-                          }}
-                        >
-                          {problems.map((prob) => {
-                            const isSelected = newCodingTest.selectedProblemIds.includes(prob.id);
-                            return (
-                              <div
-                                key={prob.id}
-                                onClick={() => toggleTestProblemSelection(prob.id)}
-                                style={{
-                                  padding: "10px 12px",
-                                  borderRadius: 6,
-                                  border: isSelected ? "2px solid var(--primary)" : "1px solid var(--border-light)",
-                                  backgroundColor: isSelected ? "#eff6ff" : "white",
-                                  cursor: "pointer",
-                                  display: "flex",
-                                  alignItems: "center",
-                                  gap: 10,
-                                }}
-                              >
-                                {isSelected ? (
-                                  <CheckSquare size={18} color="var(--primary)" />
-                                ) : (
-                                  <Square size={18} color="var(--text-muted)" />
-                                )}
-                                <div style={{ flex: 1, minWidth: 0 }}>
-                                  <div style={{ fontSize: 13, fontWeight: 600, color: "var(--text-main)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                    {prob.title}
-                                  </div>
-                                  <div style={{ display: "flex", gap: 6, marginTop: 2 }}>
-                                    <span className={`badge badge-${prob.difficulty.toLowerCase()}`} style={{ fontSize: 10, padding: "1px 5px" }}>
-                                      {prob.difficulty}
-                                    </span>
-                                    <span style={{ fontSize: 11, color: "var(--text-muted)" }}>{prob.topic}</span>
-                                  </div>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
+                      {/* SEARCH & SELECT EXISTING PROBLEMS */}
+                      <ProblemSearchSelector
+                        problems={problems}
+                        multiple={true}
+                        selectedIds={newCodingTest.selectedProblemIds}
+                        onChange={(ids) => setNewCodingTest((prev) => ({ ...prev, selectedProblemIds: ids }))}
+                        label="Search & Select Existing Problems from Question Bank"
+                      />
                     </div>
 
                     <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
@@ -6170,6 +5989,16 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                           ))}
                         </div>
                       </div>
+                    )}
+
+                    {teacherCourses.length > 0 && (
+                      <RollNumberAssignmentSelector
+                        courses={teacherCourses}
+                        activityType="coding_test"
+                        value={testRollSelection}
+                        onChange={(sel) => setTestRollSelection(sel)}
+                        label="Assign Coding Test by Roll Number / Class / Range / Entire Class"
+                      />
                     )}
 
                     <PenaltySettingsPanel

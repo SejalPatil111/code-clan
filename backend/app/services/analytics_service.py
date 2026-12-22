@@ -30,6 +30,7 @@ from app.models import (
     CodingTestProblem,
     CodingTestStudent,
     Course,
+    CourseMembership,
     Problem,
     StudentPenalty,
     Submission,
@@ -40,6 +41,7 @@ from app.services.courses import (
     get_course_activity_ids,
     get_course_student_ids,
 )
+from app.services.roll_numbers import get_student_roll_map, roll_number_sort_key
 from app.services.penalties import (
     get_student_xp_penalty_total,
     get_xp_penalties_by_student,
@@ -251,6 +253,7 @@ def build_student_analytics(
     end_date: Optional[str] = None,
     include_activity_records: bool = False,
     course_id: Optional[int] = None,
+    activity_type: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Full performance analytics payload for one student (optionally scoped strictly to one course)."""
     sync_all_overdue_penalties(db, student_id=student.id)
@@ -354,6 +357,13 @@ def build_student_analytics(
             my_cts_q = my_cts_q.filter(CodingTestStudent.coding_test_id == -1)
     my_cts_rows = my_cts_q.all()
     cts_by_tid = {r.coding_test_id: r for r in my_cts_rows}
+
+    # Respect explicit coding test assignments: restricted tests count ONLY for assigned students.
+    all_tests = [
+        t for t in all_tests
+        if not getattr(t, "is_restricted_assignment", False) or t.id in cts_by_tid
+    ]
+    roll_info = get_student_roll_map(db, [student.id], course_id=course_id).get(student.id, {})
 
     # Penalties for this student
     penalties = (
@@ -780,6 +790,175 @@ def build_student_analytics(
         for p in penalties
     ]
 
+    # Exact assigned/submitted/pending/overdue counts & overall submission % (only assigned activities)
+    include_t = not activity_type or activity_type == "coding_test"
+    include_a = not activity_type or activity_type == "assignment"
+    include_p = not activity_type or activity_type == "practical"
+
+    assigned_t_cnt = len(all_tests) if include_t else 0
+    assigned_a_cnt = len(my_asgn_rows) if include_a else 0
+    assigned_p_cnt = len(my_prac_rows) if include_p else 0
+    comp_t_cnt = completed_tests if include_t else 0
+    comp_a_cnt = completed_assignments if include_a else 0
+    comp_p_cnt = completed_practicals if include_p else 0
+
+    total_assigned_all = assigned_t_cnt + assigned_a_cnt + assigned_p_cnt
+    total_submitted_all = comp_t_cnt + comp_a_cnt + comp_p_cnt
+    pending_all = max(0, total_assigned_all - total_submitted_all)
+    overall_sub_pct = round((total_submitted_all / total_assigned_all) * 100.0, 1) if total_assigned_all > 0 else 0.0
+
+    # Unified submission history & XP history (reusing existing assignment/practical/test/penalty data)
+    submission_history: List[Dict[str, Any]] = []
+    xp_history: List[Dict[str, Any]] = []
+    overdue_all = 0
+
+    if include_a:
+        for ast, asgn in my_asgn_rows:
+            aps = asgn_probs_map.get(asgn.id, [])
+            req_pids = {ap.problem_id for ap in aps}
+            max_m = round(sum(float(ap.marks or 10.0) for ap in aps), 2) or 10.0
+            a_subs = subs_by_asgn.get(asgn.id, [])
+            sub_pids = {s.problem_id for s in a_subs if not req_pids or s.problem_id in req_pids}
+            is_comp = (len(req_pids) > 0 and len(sub_pids) >= len(req_pids)) or (len(req_pids) == 0 and len(a_subs) > 0)
+            latest_at = max((_as_naive_utc(s.submitted_at) for s in a_subs if s.submitted_at), default=None)
+            is_late = bool(asgn.deadline and latest_at and latest_at > _as_naive_utc(asgn.deadline))
+            is_over = bool(not is_comp and asgn.deadline and now > _as_naive_utc(asgn.deadline))
+            if is_over:
+                overdue_all += 1
+            best_p: Dict[int, float] = {}
+            best_ratio: Dict[int, float] = {}
+            for s in a_subs:
+                if s.status in TERMINAL_STATUSES:
+                    best_p[s.problem_id] = max(best_p.get(s.problem_id, 0.0), float(s.score or 0.0))
+                    r = (min(1.0, float(s.passed_count) / float(s.total_count)) if (s.total_count and s.passed_count) else (1.0 if s.status == STATUS_ACCEPTED else 0.0))
+                    best_ratio[s.problem_id] = max(best_ratio.get(s.problem_id, 0.0), r)
+            sp = pen_map.get(("assignment", asgn.id))
+            orig_m = round(sum(best_p.values()), 2) if is_comp else None
+            final_m = round(float(sp.final_marks), 2) if (is_comp and sp and not sp.excused and sp.final_marks is not None) else orig_m
+            xp_e = int(round(sum(XP_PER_PROBLEM * r for r in best_ratio.values())))
+            st_lbl = "Overdue" if is_over else ("Late" if is_late else ("Evaluated" if (is_comp and all(s.status in TERMINAL_STATUSES for s in a_subs)) else ("Submitted" if is_comp else ("In Progress" if a_subs else "Pending"))))
+            submission_history.append({
+                "activity_id": asgn.id,
+                "activity_name": asgn.title,
+                "activity_type": "Assignment",
+                "assigned_date": ast.assigned_at or asgn.created_at,
+                "deadline": asgn.deadline,
+                "submitted_at": latest_at,
+                "status": st_lbl,
+                "marks_obtained": final_m,
+                "max_marks": max_m,
+                "xp_earned": xp_e,
+                "is_overdue": is_over,
+                "is_late": is_late,
+            })
+            if xp_e > 0:
+                xp_history.append({
+                    "date": latest_at or ast.assigned_at or asgn.created_at,
+                    "activity_name": asgn.title,
+                    "activity_type": "Assignment",
+                    "xp_change": xp_e,
+                    "category": "earned",
+                    "status": st_lbl,
+                })
+
+    if include_p:
+        for ps, prac in my_prac_rows:
+            max_m = round(float(prac.max_marks or 10.0), 2)
+            st = ps.status or "Not Started"
+            is_comp = st in COMPLETED_PRACTICAL_STATUSES
+            is_late = st == "Late Submission" or bool(prac.deadline and ps.submitted_at and _as_naive_utc(ps.submitted_at) > _as_naive_utc(prac.deadline))
+            is_over = bool(not is_comp and prac.deadline and now > _as_naive_utc(prac.deadline))
+            if is_over:
+                overdue_all += 1
+            sp = pen_map.get(("practical", prac.id))
+            orig_m = round(float(ps.marks_obtained), 2) if ps.marks_obtained is not None else None
+            final_m = round(float(sp.final_marks), 2) if (orig_m is not None and sp and not sp.excused and sp.final_marks is not None) else orig_m
+            xp_e = int(round((final_m / max_m) * XP_PER_PROBLEM)) if (final_m is not None and max_m > 0) else 0
+            st_lbl = "Overdue" if is_over else st
+            submission_history.append({
+                "activity_id": prac.id,
+                "activity_name": f"Practical #{prac.practical_number}: {prac.title}",
+                "activity_type": "Practical",
+                "assigned_date": ps.assigned_at or prac.created_at,
+                "deadline": prac.deadline,
+                "submitted_at": ps.submitted_at,
+                "status": st_lbl,
+                "marks_obtained": final_m,
+                "max_marks": max_m,
+                "xp_earned": xp_e,
+                "is_overdue": is_over,
+                "is_late": is_late,
+            })
+            if xp_e > 0:
+                xp_history.append({
+                    "date": ps.evaluated_at or ps.submitted_at or ps.assigned_at,
+                    "activity_name": f"Practical #{prac.practical_number}: {prac.title}",
+                    "activity_type": "Practical",
+                    "xp_change": xp_e,
+                    "category": "earned",
+                    "status": st_lbl,
+                })
+
+    if include_t:
+        for t in all_tests:
+            cts = cts_by_tid.get(t.id)
+            max_m = round(sum(float(ctp.marks or 10.0) for ctp in test_probs_map.get(t.id, [])), 2) or 10.0
+            is_comp = bool(cts and cts.status in COMPLETED_TEST_STATUSES)
+            is_over = bool(not is_comp and t.end_time and now > _as_naive_utc(t.end_time))
+            if is_over:
+                overdue_all += 1
+            sp = pen_map.get(("coding_test", t.id))
+            orig_m = round(float(cts.score or 0.0), 2) if (cts and is_comp) else None
+            final_m = round(float(sp.final_marks), 2) if (is_comp and sp and not sp.excused and sp.final_marks is not None) else orig_m
+            xp_e = int(cts.xp_awarded_amount or 0) if (cts and cts.xp_awarded) else (int(round(final_m)) if (is_comp and final_m) else 0)
+            st_lbl = "Overdue" if is_over else ("Completed" if is_comp else (cts.status if cts else "Pending"))
+            submission_history.append({
+                "activity_id": t.id,
+                "activity_name": t.title,
+                "activity_type": "Coding Test",
+                "assigned_date": (cts.assigned_at if cts and cts.assigned_at else t.created_at),
+                "deadline": t.end_time,
+                "submitted_at": cts.submitted_at if cts else None,
+                "status": st_lbl,
+                "marks_obtained": final_m,
+                "max_marks": max_m,
+                "xp_earned": xp_e,
+                "is_overdue": is_over,
+                "is_late": bool(sp and sp.status == "late"),
+            })
+            if xp_e > 0:
+                xp_history.append({
+                    "date": (cts.xp_awarded_at or cts.submitted_at) if cts else t.created_at,
+                    "activity_name": t.title,
+                    "activity_type": "Coding Test",
+                    "xp_change": xp_e,
+                    "category": "earned",
+                    "status": st_lbl,
+                })
+
+    for p in penalties:
+        if not p.excused and p.xp_deduction and p.xp_deduction > 0:
+            xp_history.append({
+                "date": p.effective_at or p.first_applied_at,
+                "activity_name": pen_titles.get((p.activity_type, p.activity_id), f"{p.activity_type} #{p.activity_id}"),
+                "activity_type": p.activity_type.replace("_", " ").title(),
+                "xp_change": -int(p.xp_deduction),
+                "category": "penalty",
+                "status": p.status.title(),
+            })
+
+    submission_history.sort(
+        key=lambda r: _as_naive_utc(r["submitted_at"] or r["assigned_date"]) or datetime.min,
+        reverse=True,
+    )
+    xp_history.sort(
+        key=lambda r: _as_naive_utc(r["date"]) or datetime.min,
+        reverse=True,
+    )
+
+    is_act = student.is_active is not False
+    acc_status = "deactivated" if not is_act else ("active" if student.password_hash else "invited")
+
     result: Dict[str, Any] = {
         "course": (
             {
@@ -799,8 +978,18 @@ def build_student_analytics(
         "course_total_students": course_total_students,
         "student": {
             "id": student.id,
+            "student_code": f"STU-{student.id:04d}",
             "name": student.name,
             "email": student.email,
+            "roll_number": roll_info.get("roll_number"),
+            "course_id": roll_info.get("course_id"),
+            "course_name": roll_info.get("course_name"),
+            "department": roll_info.get("department"),
+            "academic_year": roll_info.get("academic_year"),
+            "division": roll_info.get("division"),
+            "account_status": acc_status,
+            "is_active": is_act,
+            "enrollments": roll_info.get("enrollments", []),
             "joined_at": student.created_at,
         },
         "period": norm_period,
@@ -815,6 +1004,11 @@ def build_student_analytics(
             "window_accepted": win_acc,
             "coding_accuracy": overall_accuracy,
             "window_accuracy": win_accuracy,
+            "total_assigned_activities": total_assigned_all,
+            "total_submitted_activities": total_submitted_all,
+            "pending_activities": pending_all,
+            "overdue_activities": overdue_all,
+            "overall_submission_pct": overall_sub_pct,
             "completed_assignments": completed_assignments,
             "total_assignments": len(my_asgn_rows),
             "assignment_completion_pct": round((completed_assignments / len(my_asgn_rows)) * 100.0, 1) if my_asgn_rows else 0.0,
@@ -853,6 +1047,8 @@ def build_student_analytics(
         "strengths": strengths,
         "weaknesses": weaknesses,
         "penalties": serialized_penalties,
+        "xp_history": xp_history,
+        "submission_history": submission_history,
     }
 
     if include_activity_records:
@@ -887,6 +1083,10 @@ def build_class_analytics(
     practical_id: Optional[int] = None,
     coding_test_id: Optional[int] = None,
     course_id: Optional[int] = None,
+    academic_year: Optional[str] = None,
+    division: Optional[str] = None,
+    roll_number: Optional[str] = None,
+    activity_type: Optional[str] = None,
     allowed_student_ids: Optional[List[int]] = None,
 ) -> Dict[str, Any]:
     """
@@ -912,6 +1112,35 @@ def build_class_analytics(
             allowed_set = set(allowed_student_ids)
             allowed_student_ids = [sid for sid in course_sids if sid in allowed_set]
 
+    # Optional course metadata filters (academic_year / division) when no explicit course_id is chosen
+    if course_id is None and (academic_year or division):
+        cq = db.query(Course.id).filter(Course.status == "active")
+        if academic_year and academic_year.strip():
+            cq = cq.filter(Course.academic_year.ilike(f"%{academic_year.strip()}%"))
+        if division and division.strip():
+            cq = cq.filter(Course.division.ilike(f"%{division.strip()}%"))
+        matched_cids = [cid for (cid,) in cq.all()]
+        meta_sids = (
+            [
+                uid
+                for (uid,) in db.query(CourseMembership.user_id)
+                .filter(
+                    CourseMembership.course_id.in_(matched_cids),
+                    CourseMembership.role == "student",
+                    CourseMembership.enrollment_status == "active",
+                )
+                .distinct()
+                .all()
+            ]
+            if matched_cids
+            else []
+        )
+        if allowed_student_ids is None:
+            allowed_student_ids = meta_sids
+        else:
+            ms_set = set(meta_sids)
+            allowed_student_ids = [sid for sid in allowed_student_ids if sid in ms_set]
+
     stu_q = db.query(User).filter(User.role == "student", User.is_active.is_(True))
     if allowed_student_ids is not None:
         if not allowed_student_ids:
@@ -921,6 +1150,13 @@ def build_class_analytics(
     if student_id is not None:
         stu_q = stu_q.filter(User.id == student_id)
     students = stu_q.order_by(User.name.asc()).all()
+    roll_map = get_student_roll_map(db, [s.id for s in students], course_id=course_id)
+    if roll_number and roll_number.strip():
+        rn_q = roll_number.strip().lower()
+        students = [
+            s for s in students
+            if (roll_map.get(s.id, {}).get("roll_number") or "").lower().find(rn_q) >= 0
+        ]
     student_ids = [s.id for s in students]
 
     # Batch load submissions (filtered by course & optional activity filters)
@@ -950,13 +1186,17 @@ def build_class_analytics(
         if s.submitted_at and dt_start <= _as_naive_utc(s.submitted_at) <= dt_end
     ]
 
-    # Activities
+    # Activities (optionally narrowed by activity_type)
+    inc_asgn = not activity_type or activity_type == "assignment"
+    inc_prac = not activity_type or activity_type == "practical"
+    inc_test = not activity_type or activity_type == "coding_test"
+
     asgn_q = db.query(Assignment).filter(Assignment.archived_at.is_(None))
     if course_acts is not None:
         asgn_q = asgn_q.filter(Assignment.id.in_(course_acts["assignment"])) if course_acts["assignment"] else asgn_q.filter(Assignment.id == -1)
     if assignment_id is not None:
         asgn_q = asgn_q.filter(Assignment.id == assignment_id)
-    assignments = asgn_q.all()
+    assignments = asgn_q.all() if inc_asgn else []
     asgn_ids = [a.id for a in assignments]
 
     prac_q = db.query(AcademicPractical).filter(AcademicPractical.archived_at.is_(None))
@@ -964,7 +1204,7 @@ def build_class_analytics(
         prac_q = prac_q.filter(AcademicPractical.id.in_(course_acts["practical"])) if course_acts["practical"] else prac_q.filter(AcademicPractical.id == -1)
     if practical_id is not None:
         prac_q = prac_q.filter(AcademicPractical.id == practical_id)
-    practicals = prac_q.all()
+    practicals = prac_q.all() if inc_prac else []
     prac_ids = [p.id for p in practicals]
 
     test_q = db.query(CodingTest).filter(CodingTest.archived_at.is_(None))
@@ -972,7 +1212,7 @@ def build_class_analytics(
         test_q = test_q.filter(CodingTest.id.in_(course_acts["coding_test"])) if course_acts["coding_test"] else test_q.filter(CodingTest.id == -1)
     if coding_test_id is not None:
         test_q = test_q.filter(CodingTest.id == coding_test_id)
-    coding_tests = test_q.all()
+    coding_tests = test_q.all() if inc_test else []
     test_ids = [t.id for t in coding_tests]
 
     # Batch load relations
@@ -1066,11 +1306,13 @@ def build_class_analytics(
     stu_asgn_done: Dict[int, int] = defaultdict(int)
     stu_prac_assigned: Dict[int, int] = defaultdict(int)
     stu_prac_done: Dict[int, int] = defaultdict(int)
+    stu_test_assigned: Dict[int, int] = defaultdict(int)
     stu_test_done: Dict[int, int] = defaultdict(int)
     stu_marks_pcts: Dict[int, List[float]] = defaultdict(list)
     stu_late_cnt: Dict[int, int] = defaultdict(int)
     stu_missed_cnt: Dict[int, int] = defaultdict(int)
     stu_pending_cnt: Dict[int, int] = defaultdict(int)
+    stu_overdue_cnt: Dict[int, int] = defaultdict(int)
 
     pending_overdue_activities: List[Dict[str, Any]] = []
     total_asgn_pairs = 0
@@ -1099,6 +1341,8 @@ def build_class_analytics(
             else:
                 stu_pending_cnt[sid] += 1
                 a_pending_cnt += 1
+                if a.deadline and now > _as_naive_utc(a.deadline):
+                    stu_overdue_cnt[sid] += 1
             if is_late:
                 stu_late_cnt[sid] += 1
                 a_late_cnt += 1
@@ -1153,6 +1397,8 @@ def build_class_analytics(
             else:
                 stu_pending_cnt[sid] += 1
                 p_pending += 1
+                if prac.deadline and now > _as_naive_utc(prac.deadline):
+                    stu_overdue_cnt[sid] += 1
             if is_late:
                 stu_late_cnt[sid] += 1
                 p_late += 1
@@ -1180,17 +1426,24 @@ def build_class_analytics(
                 }
             )
 
-    total_test_pairs = len(coding_tests) * len(student_ids)
+    total_test_pairs = 0
     total_test_done = 0
     test_score_pcts: List[float] = []
     for t in coding_tests:
         max_m = round(sum(float(ctp.marks or 10.0) for ctp in test_probs.get(t.id, [])), 2) or 10.0
+        is_restricted = bool(getattr(t, "is_restricted_assignment", False))
+        t_assigned_cnt = 0
         t_done = 0
         t_pending = 0
         for sid in student_ids:
             cts = cts_by_key.get((t.id, sid))
+            if is_restricted and cts is None:
+                continue  # Never count unassigned restricted coding tests in denominator!
+            t_assigned_cnt += 1
+            total_test_pairs += 1
+            stu_test_assigned[sid] += 1
             done = bool(cts and cts.status in COMPLETED_TEST_STATUSES)
-            is_missed = bool(t.end_time and not cts and now > _as_naive_utc(t.end_time))
+            is_missed = bool(t.end_time and not done and now > _as_naive_utc(t.end_time))
             if done:
                 stu_test_done[sid] += 1
                 total_test_done += 1
@@ -1198,6 +1451,8 @@ def build_class_analytics(
             else:
                 stu_pending_cnt[sid] += 1
                 t_pending += 1
+                if t.end_time and now > _as_naive_utc(t.end_time):
+                    stu_overdue_cnt[sid] += 1
             if is_missed:
                 stu_missed_cnt[sid] += 1
             orig_m = float(cts.score or 0.0) if cts and cts.score is not None else 0.0
@@ -1217,7 +1472,7 @@ def build_class_analytics(
                     "title": t.title,
                     "deadline": t.end_time,
                     "is_overdue": is_overdue,
-                    "total_assigned": len(student_ids),
+                    "total_assigned": t_assigned_cnt,
                     "completed_count": t_done,
                     "pending_count": t_pending,
                     "late_count": 0,
@@ -1246,30 +1501,61 @@ def build_class_analytics(
         if stu_marks_pcts[sid]:
             all_stu_avg_marks.append(avg_m)
 
-        a_pct = round((stu_asgn_done[sid] / stu_asgn_assigned[sid]) * 100.0, 1) if stu_asgn_assigned[sid] else 0.0
-        p_pct = round((stu_prac_done[sid] / stu_prac_assigned[sid]) * 100.0, 1) if stu_prac_assigned[sid] else 0.0
-        t_pct = round((stu_test_done[sid] / len(coding_tests)) * 100.0, 1) if coding_tests else 0.0
+        a_asg = stu_asgn_assigned[sid]
+        a_done = stu_asgn_done[sid]
+        p_asg = stu_prac_assigned[sid]
+        p_done = stu_prac_done[sid]
+        t_asg = stu_test_assigned[sid]
+        t_done = stu_test_done[sid]
+        tot_asg = a_asg + p_asg + t_asg
+        tot_done = a_done + p_done + t_done
+        overall_sub_pct = round((tot_done / tot_asg) * 100.0, 1) if tot_asg > 0 else 0.0
+
+        a_pct = round((a_done / a_asg) * 100.0, 1) if a_asg else 0.0
+        p_pct = round((p_done / p_asg) * 100.0, 1) if p_asg else 0.0
+        t_pct = round((t_done / t_asg) * 100.0, 1) if t_asg else 0.0
         xp_i = xp_map.get(sid, {"xp": 0, "xp_deducted": 0, "problems_solved": 0, "tests_completed": 0})
         active_pens = [p for p in penalties_by_stu.get(sid, []) if not p.excused and p.status in ("late", "missed")]
+        rm = roll_map.get(sid, {})
+        is_act = stu.is_active is not False
 
         row = {
             "student_id": sid,
+            "student_code": f"STU-{sid:04d}",
             "name": stu.name,
             "email": stu.email,
+            "roll_number": rm.get("roll_number"),
+            "course_name": rm.get("course_name"),
+            "academic_year": rm.get("academic_year"),
+            "department": rm.get("department"),
+            "division": rm.get("division"),
+            "account_status": "deactivated" if not is_act else ("active" if stu.password_hash else "invited"),
+            "is_active": is_act,
             "xp": xp_i["xp"],
             "xp_deducted": xp_i["xp_deducted"],
             "problems_solved": xp_i["problems_solved"],
             "total_submissions": len(s_subs),
             "accuracy": accuracy,
             "average_marks": avg_m,
+            "coding_tests_assigned": t_asg,
+            "coding_tests_submitted": t_done,
+            "assignments_assigned": a_asg,
+            "assignments_submitted": a_done,
+            "practicals_assigned": p_asg,
+            "practicals_submitted": p_done,
+            "total_assigned_activities": tot_asg,
+            "total_submitted_activities": tot_done,
+            "overall_submission_pct": overall_sub_pct,
             "assignment_completion_pct": a_pct,
             "practical_completion_pct": p_pct,
             "coding_test_completion_pct": t_pct,
             "late_submissions": stu_late_cnt[sid],
             "missed_deadlines": stu_missed_cnt[sid],
             "pending_activities": stu_pending_cnt[sid],
+            "overdue_activities": stu_overdue_cnt[sid],
             "active_penalties": len(active_pens),
             "last_active": last_active,
+            "last_activity_date": last_active,
         }
         student_comparison.append(row)
 
@@ -1367,6 +1653,15 @@ def build_class_analytics(
         for b in monthly_buckets.values()
     ]
 
+    total_all_pairs = total_asgn_pairs + total_prac_pairs + total_test_pairs
+    total_all_done = total_asgn_done + total_prac_done + total_test_done
+    overall_class_sub_pct = round((total_all_done / total_all_pairs) * 100.0, 1) if total_all_pairs else 0.0
+    total_xp_dist = sum(r["xp"] for r in student_comparison)
+
+    all_active_courses = db.query(Course.academic_year, Course.division).filter(Course.status == "active").all()
+    avail_years = sorted({y for (y, _d) in all_active_courses if y})
+    avail_divs = sorted({d for (_y, d) in all_active_courses if d})
+
     return {
         "course": (
             {
@@ -1389,7 +1684,13 @@ def build_class_analytics(
         "summary": {
             "total_students": len(students),
             "active_students": active_students_cnt,
-            "total_course_xp": sum(r["xp"] for r in student_comparison),
+            "total_coding_tests": len(coding_tests),
+            "total_assignments": len(assignments),
+            "total_practicals": len(practicals),
+            "overall_submission_pct": overall_class_sub_pct,
+            "total_course_xp": total_xp_dist,
+            "total_xp_distributed": total_xp_dist,
+            "total_penalties": len(all_penalties),
             "average_class_marks": round(sum(all_stu_avg_marks) / len(all_stu_avg_marks), 1) if all_stu_avg_marks else 0.0,
             "assignment_completion_rate": round((total_asgn_done / total_asgn_pairs) * 100.0, 1) if total_asgn_pairs else 0.0,
             "practical_completion_rate": round((total_prac_done / total_prac_pairs) * 100.0, 1) if total_prac_pairs else 0.0,
@@ -1398,6 +1699,7 @@ def build_class_analytics(
             "total_submissions": len(window_subs),
             "total_late_submissions": sum(stu_late_cnt.values()),
             "total_missed_deadlines": sum(stu_missed_cnt.values()),
+            "total_overdue_activities": sum(stu_overdue_cnt.values()),
             "total_pending_activities": len(pending_overdue_activities),
             "students_needing_attention_count": len(students_needing_attention),
         },
@@ -1408,6 +1710,8 @@ def build_class_analytics(
         "pending_overdue_activities": pending_overdue_activities,
         "students_needing_attention": students_needing_attention,
         "filters": {
+            "academic_years": avail_years,
+            "divisions": avail_divs,
             "students": [{"id": s.id, "name": s.name} for s in db.query(User).filter(User.role == "student", User.is_active.is_(True)).order_by(User.name.asc()).all()],
             "assignments": [{"id": a.id, "title": a.title} for a in db.query(Assignment).filter(Assignment.archived_at.is_(None)).order_by(desc(Assignment.created_at)).all()],
             "practicals": [{"id": p.id, "title": f"#{p.practical_number}: {p.title}"} for p in db.query(AcademicPractical).filter(AcademicPractical.archived_at.is_(None)).order_by(AcademicPractical.practical_number.asc()).all()],

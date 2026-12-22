@@ -57,6 +57,7 @@ export default function ExportReportsModal({
 
   const [submitting, setSubmitting] = useState(false);
   const [activeJob, setActiveJob] = useState(null);
+  const [jobSignature, setJobSignature] = useState("");
   const [recentJobs, setRecentJobs] = useState([]);
   const [error, setError] = useState(null);
   const [success, setSuccess] = useState(null);
@@ -70,6 +71,19 @@ export default function ExportReportsModal({
       : reportType === "records"
       ? "class_records"
       : "class_report";
+
+  const currentSignature = JSON.stringify({
+    category,
+    format,
+    courseId,
+    studentId: scope === "student" ? studentId : "",
+    period,
+    startDate,
+    endDate,
+    activityType,
+    submissionStatus,
+    includeCharts,
+  });
 
   const loadRecentJobs = useCallback(async () => {
     try {
@@ -152,6 +166,7 @@ export default function ExportReportsModal({
         submissionStatus,
         includeCharts,
       });
+      setJobSignature(currentSignature);
       setActiveJob(job);
       loadRecentJobs();
     } catch (err) {
@@ -453,9 +468,39 @@ export default function ExportReportsModal({
             <button type="button" className="btn btn-outline" onClick={onClose}>
               Close
             </button>
-            <button type="submit" className="btn btn-primary" disabled={submitting}>
-              <Download size={14} /> {submitting ? "Queuing…" : `Generate ${format.toUpperCase()} Report`}
-            </button>
+            {(() => {
+              const matchesCurrent = Boolean(activeJob && jobSignature === currentSignature);
+              const isGenerating =
+                submitting ||
+                (matchesCurrent && ["queued", "processing"].includes(activeJob?.status));
+              const isReadyToDownload =
+                matchesCurrent && activeJob?.status === "completed";
+
+              if (isReadyToDownload) {
+                return (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => handleDownloadJob(activeJob)}
+                  >
+                    <Download size={14} /> Download Report
+                  </button>
+                );
+              }
+              return (
+                <button type="submit" className="btn btn-primary" disabled={isGenerating}>
+                  {isGenerating ? (
+                    <>
+                      <Loader2 size={14} className="spin" /> Generating Report…
+                    </>
+                  ) : (
+                    <>
+                      <FileSpreadsheet size={14} /> Generate Report
+                    </>
+                  )}
+                </button>
+              );
+            })()}
           </div>
         </form>
 

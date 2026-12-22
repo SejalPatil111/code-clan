@@ -64,6 +64,20 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
       <div className="dash-hero student">
         <div>
           <h2>Hi {firstName}, ready to code? 🚀</h2>
+          {o && (o.roll_number || o.course_name) && (
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
+              {o.roll_number && (
+                <span className="badge" style={{ background: "rgba(255,255,255,0.22)", color: "#fff", fontWeight: 700 }}>
+                  Roll No: {o.roll_number}
+                </span>
+              )}
+              {o.course_name && (
+                <span className="badge" style={{ background: "rgba(255,255,255,0.16)", color: "#fff" }}>
+                  {o.course_name}{o.academic_year ? ` · ${o.academic_year}` : ""}{o.division ? ` · Div ${o.division}` : ""}
+                </span>
+              )}
+            </div>
+          )}
           <p>
             {o && o.pending_tests.length > 0
               ? `You have ${o.pending_tests.length} coding test${o.pending_tests.length > 1 ? "s" : ""} waiting. Each one is worth +10 XP.`

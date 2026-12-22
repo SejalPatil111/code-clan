@@ -392,6 +392,7 @@ def process_report_job(job_id: str) -> None:
                 academic_year=params.get("academic_year"),
                 division=params.get("division"),
                 semester=params.get("semester"),
+                roll_number=params.get("roll_number"),
                 activity_type=params.get("activity_type"),
                 submission_status=params.get("submission_status"),
                 allowed_student_ids=allowed_sids,

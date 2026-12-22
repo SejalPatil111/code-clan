@@ -50,6 +50,7 @@ from app.services.courses import (
     get_course_student_ids,
 )
 from app.services.penalties import resolve_activity_titles, sync_all_overdue_penalties
+from app.services.roll_numbers import get_student_roll_map, roll_number_sort_key
 
 # Configurable Academic Progress Status thresholds (distinct from official university grades)
 THRESHOLD_EXCELLENT = float(os.getenv("REPORT_THRESHOLD_EXCELLENT", "85.0"))
@@ -80,16 +81,16 @@ def classify_academic_status(
     if avg_perf_pct is None:
         return "Incomplete Academic Activities" if total_assigned > 0 else "No Graded Activities"
     if avg_perf_pct >= THRESHOLD_EXCELLENT:
-        return "Excellent Performance"
+        return "Excellent"
     if avg_perf_pct >= THRESHOLD_GOOD:
-        return "Good Performance"
+        return "Good"
     if avg_perf_pct >= THRESHOLD_AVERAGE:
-        return "Average Performance"
+        return "Average"
     return "Needs Improvement"
 
 
 def classify_performance_trend(chronological_pcts: List[float]) -> str:
-    """Determine Improving / Declining / Consistent from chronological graded percentages."""
+    """Determine Improving / Declining / Stable / Insufficient Data from chronological graded percentages."""
     if len(chronological_pcts) < 3:
         return "Insufficient Data"
     mid = len(chronological_pcts) // 2
@@ -100,7 +101,59 @@ def classify_performance_trend(chronological_pcts: List[float]) -> str:
         return "Improving"
     if diff <= -5.0:
         return "Declining"
-    return "Consistent"
+    return "Stable"
+
+
+def _derive_student_strengths_and_improvements(
+    *,
+    t_asg: int,
+    t_sub: int,
+    t_pct_avg: Optional[float],
+    a_asg: int,
+    a_sub: int,
+    p_asg: int,
+    p_sub: int,
+    coding_accuracy: float,
+    weighted_pct: Optional[float],
+    last_active: Optional[datetime],
+    now: datetime,
+) -> Tuple[str, str]:
+    """Derive evidence-backed Strengths and Areas for Improvement strictly from student records."""
+    strengths: List[str] = []
+    improvements: List[str] = []
+
+    if t_sub > 0 and t_pct_avg is not None and t_pct_avg >= 75.0:
+        strengths.append("Consistently high coding test marks")
+    elif t_asg > 0 and (t_sub == 0 or (t_pct_avg is not None and t_pct_avg < 50.0)):
+        improvements.append("Low marks in coding assessments" if t_sub > 0 else "Pending coding test attempts")
+
+    if a_asg > 0 and a_sub == a_asg:
+        strengths.append("Strong assignment completion")
+    elif a_asg > 0 and a_sub < a_asg:
+        improvements.append(f"Incomplete assignments ({a_asg - a_sub} pending)")
+
+    if p_asg > 0 and p_sub == p_asg:
+        strengths.append("Good practical performance")
+    elif p_asg > 0 and p_sub < p_asg:
+        improvements.append(f"Pending practical submissions ({p_asg - p_sub} pending)")
+
+    if coding_accuracy >= 70.0:
+        strengths.append(f"High coding accuracy ({coding_accuracy}%)")
+    elif coding_accuracy > 0 and coding_accuracy < 45.0:
+        improvements.append(f"Low coding accuracy ({coding_accuracy}%)")
+
+    if last_active is not None and (now - _as_naive_utc(last_active)).days <= 7:
+        strengths.append("Consistent academic activity")
+    elif last_active is None or (now - _as_naive_utc(last_active)).days >= 14:
+        improvements.append("Extended inactivity (14+ days)")
+
+    if weighted_pct is not None and weighted_pct >= 85.0 and "Consistently high coding test marks" not in strengths:
+        strengths.append("Strong overall weighted marks")
+
+    return (
+        "; ".join(strengths) if strengths else "Building initial activity record",
+        "; ".join(improvements) if improvements else "On track across assigned activities",
+    )
 
 
 def _resolve_student_course_meta(db: Session, student_ids: List[int], course_obj: Optional[Course]) -> Dict[int, Dict[str, str]]:
@@ -191,6 +244,7 @@ def build_detailed_class_report_data(
     academic_year: Optional[str] = None,
     division: Optional[str] = None,
     semester: Optional[str] = None,
+    roll_number: Optional[str] = None,
     activity_type: Optional[str] = None,
     submission_status: Optional[str] = None,
     allowed_student_ids: Optional[List[int]] = None,
@@ -232,6 +286,10 @@ def build_detailed_class_report_data(
         practical_id=practical_id,
         coding_test_id=coding_test_id,
         course_id=course_id,
+        academic_year=academic_year,
+        division=division,
+        roll_number=roll_number,
+        activity_type=activity_type,
         allowed_student_ids=allowed_student_ids,
     )
 
@@ -242,6 +300,7 @@ def build_detailed_class_report_data(
     sids = [r["student_id"] for r in comp_rows]
     comp_by_sid = {r["student_id"]: r for r in comp_rows}
     stu_meta = _resolve_student_course_meta(db, sids, course_obj)
+    roll_map = get_student_roll_map(db, sids, course_id=course_id)
     users_map = {u.id: u for u in db.query(User).filter(User.id.in_(sids)).all()} if sids else {}
 
     # Load scoped activities
@@ -356,6 +415,7 @@ def build_detailed_class_report_data(
     coding_test_rows: List[Dict[str, Any]] = []
     assignment_rows: List[Dict[str, Any]] = []
     practical_rows: List[Dict[str, Any]] = []
+    detailed_activity_rows: List[Dict[str, Any]] = []
     missing_submissions: List[Dict[str, Any]] = []
 
     # Per-student tallies for Sheet 2 (25 columns)
@@ -376,12 +436,18 @@ def build_detailed_class_report_data(
     stu_p_pend: Dict[int, int] = defaultdict(int)
     stu_p_marks: Dict[int, float] = defaultdict(float)
     stu_p_max: Dict[int, float] = defaultdict(float)
+    stu_overdue: Dict[int, int] = defaultdict(int)
+    stu_chrono_pcts: Dict[int, List[Tuple[datetime, float]]] = defaultdict(list)
 
     for t in tests:
         mx = test_max.get(t.id, 10.0)
+        is_restricted = bool(getattr(t, "is_restricted_assignment", False))
         for sid in sids:
             stu = users_map[sid]
+            rn = roll_map.get(sid, {}).get("roll_number") or "Unassigned"
             cts = cts_map.get((t.id, sid))
+            if is_restricted and cts is None:
+                continue  # Unassigned restricted coding test
             t_subs = test_subs_by_key.get((t.id, sid), [])
             sp = pen_by_key.get(("coding_test", t.id, sid))
             stu_t_assigned[sid] += 1
@@ -394,22 +460,26 @@ def build_detailed_class_report_data(
                 st_label = "Evaluated"
             elif submitted:
                 st_label = "Submitted"
-            elif attempted:
+            elif attempted and cts and cts.status != "not_started":
                 st_label = "In Progress"
             else:
                 st_label = "Not Attempted"
 
-            if attempted:
+            if attempted and cts and cts.status != "not_started":
                 stu_t_attempted[sid] += 1
             if not submitted:
                 stu_t_not_sub[sid] += 1
+                is_over = bool(t.end_time and now > _as_naive_utc(t.end_time))
+                if is_over:
+                    stu_overdue[sid] += 1
                 missing_submissions.append({
                     "category": "Unsubmitted Coding Test",
                     "student_name": stu.name,
+                    "roll_number": rn,
                     "email": stu.email,
                     "activity": t.title,
                     "deadline": t.end_time,
-                    "status": st_label,
+                    "status": "Overdue" if is_over else st_label,
                 })
 
             orig_m = round(float(cts.score or 0.0), 2) if (cts and submitted) else None
@@ -421,6 +491,8 @@ def build_detailed_class_report_data(
             if submitted and final_m is not None:
                 stu_t_marks[sid] += final_m
                 stu_t_max[sid] += mx
+                if mx > 0:
+                    stu_chrono_pcts[sid].append((_as_naive_utc(cts.submitted_at or t.created_at) or now, (final_m / mx) * 100.0))
 
             xp_earned = int(cts.xp_awarded_amount or 0) if (cts and cts.xp_awarded) else 0
             if norm_sub_filter and norm_sub_filter not in st_label.lower():
@@ -428,6 +500,7 @@ def build_detailed_class_report_data(
             coding_test_rows.append({
                 "student_id": sid,
                 "student_name": stu.name,
+                "roll_number": rn,
                 "test_id": t.id,
                 "test_name": t.title,
                 "status": st_label,
@@ -436,6 +509,17 @@ def build_detailed_class_report_data(
                 "percentage": round((final_m / mx) * 100.0, 1) if (submitted and final_m is not None and mx > 0) else "N/A",
                 "xp_earned": xp_earned,
                 "attempts": len(t_subs),
+                "submitted_at": cts.submitted_at if cts else None,
+            })
+            detailed_activity_rows.append({
+                "student_name": stu.name,
+                "roll_number": rn,
+                "activity_name": t.title,
+                "activity_type": "Coding Test",
+                "status": st_label,
+                "marks": final_m if submitted else "Not Submitted",
+                "max_marks": mx,
+                "xp": xp_earned,
                 "submitted_at": cts.submitted_at if cts else None,
             })
 
@@ -447,6 +531,7 @@ def build_detailed_class_report_data(
             if not ast:
                 continue  # Never treat unassigned assignments as incomplete!
             stu = users_map[sid]
+            rn = roll_map.get(sid, {}).get("roll_number") or "Unassigned"
             a_subs = asgn_subs_by_key.get((a.id, sid), [])
             sp = pen_by_key.get(("assignment", a.id, sid))
             stu_a_assigned[sid] += 1
@@ -463,6 +548,7 @@ def build_detailed_class_report_data(
                     missing_submissions.append({
                         "category": "Late Assignment",
                         "student_name": stu.name,
+                        "roll_number": rn,
                         "email": stu.email,
                         "activity": a.title,
                         "deadline": a.deadline,
@@ -470,29 +556,39 @@ def build_detailed_class_report_data(
                     })
             else:
                 stu_a_pend[sid] += 1
+                is_over = bool(a.deadline and now > _as_naive_utc(a.deadline))
+                if is_over:
+                    stu_overdue[sid] += 1
                 st_label = "In Progress" if a_subs else "Pending"
                 missing_submissions.append({
                     "category": "Pending Assignment",
                     "student_name": stu.name,
+                    "roll_number": rn,
                     "email": stu.email,
                     "activity": a.title,
                     "deadline": a.deadline,
-                    "status": "Overdue" if (a.deadline and now > _as_naive_utc(a.deadline)) else st_label,
+                    "status": "Overdue" if is_over else st_label,
                 })
 
             best_p: Dict[int, float] = {}
+            best_ratio: Dict[int, float] = {}
             for s in a_subs:
                 if s.status in TERMINAL_STATUSES:
                     best_p[s.problem_id] = max(best_p.get(s.problem_id, 0.0), float(s.score or 0.0))
+                    r = (min(1.0, s.passed_count / s.total_count) if (s.total_count and s.passed_count) else (1.0 if s.status == STATUS_ACCEPTED else 0.0))
+                    best_ratio[s.problem_id] = max(best_ratio.get(s.problem_id, 0.0), r)
             orig_m = round(sum(best_p.values()), 2) if is_sub else None
             final_m = (
                 round(float(sp.final_marks), 2)
                 if (is_sub and sp and not sp.excused and sp.final_marks is not None)
                 else orig_m
             )
+            xp_e = int(round(sum(XP_PER_PROBLEM * r for r in best_ratio.values())))
             if is_sub and final_m is not None:
                 stu_a_marks[sid] += final_m
                 stu_a_max[sid] += mx
+                if mx > 0:
+                    stu_chrono_pcts[sid].append((latest_at or now, (final_m / mx) * 100.0))
 
             if norm_sub_filter and norm_sub_filter not in st_label.lower():
                 continue
@@ -500,12 +596,24 @@ def build_detailed_class_report_data(
                 "assignment_id": a.id,
                 "assignment_name": a.title,
                 "student_name": stu.name,
+                "roll_number": rn,
                 "deadline": a.deadline,
                 "submitted_at": latest_at,
                 "status": st_label,
                 "marks_obtained": final_m if is_sub else "Not Submitted",
                 "max_marks": mx,
                 "is_late": "Yes" if is_late else "No",
+            })
+            detailed_activity_rows.append({
+                "student_name": stu.name,
+                "roll_number": rn,
+                "activity_name": a.title,
+                "activity_type": "Assignment",
+                "status": st_label,
+                "marks": final_m if is_sub else "Not Submitted",
+                "max_marks": mx,
+                "xp": xp_e,
+                "submitted_at": latest_at,
             })
 
     for prac in practicals:
@@ -515,6 +623,7 @@ def build_detailed_class_report_data(
             if not ps:
                 continue  # Never treat unassigned practicals as incomplete!
             stu = users_map[sid]
+            rn = roll_map.get(sid, {}).get("roll_number") or "Unassigned"
             sp = pen_by_key.get(("practical", prac.id, sid))
             stu_p_assigned[sid] += 1
 
@@ -529,6 +638,7 @@ def build_detailed_class_report_data(
                     missing_submissions.append({
                         "category": "Late Practical",
                         "student_name": stu.name,
+                        "roll_number": rn,
                         "email": stu.email,
                         "activity": f"Practical #{prac.practical_number}: {prac.title}",
                         "deadline": prac.deadline,
@@ -536,13 +646,17 @@ def build_detailed_class_report_data(
                     })
             else:
                 stu_p_pend[sid] += 1
+                is_over = bool(prac.deadline and now > _as_naive_utc(prac.deadline))
+                if is_over:
+                    stu_overdue[sid] += 1
                 missing_submissions.append({
                     "category": "Pending Practical",
                     "student_name": stu.name,
+                    "roll_number": rn,
                     "email": stu.email,
                     "activity": f"Practical #{prac.practical_number}: {prac.title}",
                     "deadline": prac.deadline,
-                    "status": "Overdue" if (prac.deadline and now > _as_naive_utc(prac.deadline)) else st,
+                    "status": "Overdue" if is_over else st,
                 })
 
             orig_m = round(float(ps.marks_obtained), 2) if ps.marks_obtained is not None else None
@@ -551,9 +665,12 @@ def build_detailed_class_report_data(
                 if (orig_m is not None and sp and not sp.excused and sp.final_marks is not None)
                 else orig_m
             )
+            xp_e = int(round((final_m / mx) * XP_PER_PROBLEM)) if (final_m is not None and mx > 0) else 0
             if final_m is not None:
                 stu_p_marks[sid] += final_m
                 stu_p_max[sid] += mx
+                if mx > 0:
+                    stu_chrono_pcts[sid].append((_as_naive_utc(ps.submitted_at or prac.created_at) or now, (final_m / mx) * 100.0))
 
             if norm_sub_filter and norm_sub_filter not in st.lower():
                 continue
@@ -562,12 +679,24 @@ def build_detailed_class_report_data(
                 "practical_name": prac.title,
                 "subject": prac.subject_name,
                 "student_name": stu.name,
+                "roll_number": rn,
                 "deadline": prac.deadline,
                 "submitted_at": ps.submitted_at,
                 "status": st,
                 "marks_obtained": final_m if final_m is not None else ("Not Evaluated" if is_sub else "Not Submitted"),
                 "max_marks": mx,
                 "teacher_remarks": ps.teacher_feedback or "",
+            })
+            detailed_activity_rows.append({
+                "student_name": stu.name,
+                "roll_number": rn,
+                "activity_name": f"Practical #{prac.practical_number}: {prac.title}",
+                "activity_type": "Practical",
+                "status": st,
+                "marks": final_m if final_m is not None else ("Not Evaluated" if is_sub else "Not Submitted"),
+                "max_marks": mx,
+                "xp": xp_e,
+                "submitted_at": ps.submitted_at,
             })
 
     # Sheet 2: 25-column Student-Wise Performance (one row per student)
@@ -606,28 +735,68 @@ def build_detailed_class_report_data(
         non_exc_cnt = sum(1 for p in s_pens if not p.excused)
         acad_status = classify_academic_status(weighted_pct, comp_pct, tot_asg)
 
+        rn = roll_map.get(sid, {}).get("roll_number") or "Unassigned"
+        tot_pend = t_not + a_pend + p_pend
+        chrono_sorted = [pct for _, pct in sorted(stu_chrono_pcts.get(sid, []), key=lambda x: x[0])]
+        trend_lbl = classify_performance_trend(chrono_sorted)
+        t_pct_avg = round((stu_t_marks[sid] / stu_t_max[sid]) * 100.0, 1) if stu_t_max[sid] > 0 else None
+        strengths_txt, improvements_txt = _derive_student_strengths_and_improvements(
+            t_asg=t_asg,
+            t_sub=t_sub,
+            t_pct_avg=t_pct_avg,
+            a_asg=a_asg,
+            a_sub=a_sub,
+            p_asg=p_asg,
+            p_sub=p_sub,
+            coding_accuracy=c.get("accuracy", 0.0),
+            weighted_pct=weighted_pct,
+            last_active=c.get("last_active"),
+            now=now,
+        )
+        div_val = (m["division"] or "").strip()
+        cname_val = (m["course_name"] or "").strip()
+        class_div_label = (
+            cname_val
+            if (not div_val or div_val in ("N/A", "All") or f"div {div_val.lower()}" in cname_val.lower())
+            else f"{cname_val} - Div {div_val}"
+        )
+
         student_rows.append({
             "student_id": f"STU-{sid:04d}",
+            "roll_number": rn,
             "raw_student_id": sid,
             "student_name": stu.name,
             "email": stu.email,
             "department": m["department"],
             "academic_year": m["academic_year"],
             "division": m["division"],
+            "class_division": class_div_label,
             "tests_assigned": t_asg,
+            "tests_submitted": t_sub,
             "tests_attempted": t_att,
             "tests_not_submitted": t_not,
             "test_completion_pct": t_comp_pct,
             "test_total_marks": t_tot_m,
             "test_avg_marks": t_avg_m,
             "total_xp": c["xp"],
+            "coding_accuracy": c.get("accuracy", 0.0),
             "assignments_assigned": a_asg,
             "assignments_submitted": a_sub,
             "assignments_pending": a_pend,
             "practicals_assigned": p_asg,
             "practicals_submitted": p_sub,
             "practicals_pending": p_pend,
+            "total_assigned": tot_asg,
+            "total_submitted": tot_done,
+            "total_pending": tot_pend,
+            "overdue_activities": stu_overdue[sid],
+            "total_marks_obtained": round(tot_marks_obt, 2),
+            "total_max_marks": round(tot_marks_max, 2),
+            "marks_display": f"{round(tot_marks_obt, 1):g} / {round(tot_marks_max, 1):g}",
             "avg_academic_performance": weighted_pct if weighted_pct is not None else 0.0,
+            "performance_trend": trend_lbl,
+            "strengths": strengths_txt,
+            "areas_for_improvement": improvements_txt,
             "total_penalties": len(s_pens),
             "excused_penalties": exc_cnt,
             "non_excused_penalties": non_exc_cnt,
@@ -681,6 +850,22 @@ def build_detailed_class_report_data(
     avg_class_perf = round(sum(weighted_class_pcts) / len(weighted_class_pcts), 1) if weighted_class_pcts else 0.0
     total_xp_dist = sum(r["total_xp"] for r in student_rows)
 
+    # Deduplicate students requiring attention and combine unique reasons per student
+    attn_grouped: Dict[str, List[str]] = {}
+    attn_order: List[str] = []
+    for r in base.get("students_needing_attention", []):
+        name_key = (r.get("name") or f"Student #{r.get('student_id')}").strip()
+        if name_key not in attn_grouped:
+            attn_grouped[name_key] = []
+            attn_order.append(name_key)
+        for reason in r.get("reasons", []):
+            if reason and reason not in attn_grouped[name_key]:
+                attn_grouped[name_key].append(reason)
+    dedup_attention = [
+        f"{nm} ({'; '.join(attn_grouped[nm])})"
+        for nm in attn_order[:15]
+    ]
+
     return {
         "kind": "class",
         "course": base.get("course"),
@@ -706,12 +891,10 @@ def build_detailed_class_report_data(
             "total_xp_distributed": total_xp_dist,
             "total_penalties": len(penalty_rows),
             "top_performers": [f"{r['student_name']} ({r['total_xp']} XP, {r['avg_academic_performance']}%)" for r in leaderboard_rows[:5]],
-            "students_requiring_attention": [
-                f"{r['name']} ({'; '.join(r['reasons'])})"
-                for r in base.get("students_needing_attention", [])[:10]
-            ],
+            "students_requiring_attention": dedup_attention,
         },
         "student_rows": student_rows,
+        "detailed_activity_rows": detailed_activity_rows,
         "coding_test_rows": coding_test_rows,
         "assignment_rows": assignment_rows,
         "practical_rows": practical_rows,
@@ -811,13 +994,15 @@ def build_detailed_student_report_data(
     total_completed = 0
 
     for t in tests:
+        cts = cts_map.get(t.id)
+        if getattr(t, "is_restricted_assignment", False) and cts is None:
+            continue
         total_assigned += 1
         mx = round(sum(float(ctp.marks or 10.0) for ctp in t.problems), 2) or 10.0
-        cts = cts_map.get(t.id)
         t_subs_list = test_subs.get(t.id, [])
         sp = pen_map.get(("coding_test", t.id))
 
-        attempted = bool(cts is not None or len(t_subs_list) > 0)
+        attempted = bool((cts is not None and cts.status != "not_started") or len(t_subs_list) > 0)
         submitted = bool(cts and cts.status in COMPLETED_TEST_STATUSES)
         evaluated = bool(submitted and (not t_subs_list or all(s.status in TERMINAL_STATUSES for s in t_subs_list)))
 
@@ -1016,13 +1201,14 @@ def build_detailed_student_report_data(
     non_excused_cnt = sum(1 for p in pens_db if not p.excused)
     acad_status = classify_academic_status(weighted_avg_pct, comp_pct, total_assigned)
 
+    roll_info = get_student_roll_map(db, [student.id], course_id=course_id).get(student.id, {})
     return {
         "kind": "student",
         "course": base.get("course"),
         "student": base["student"],
         "profile": {
             "student_name": student.name,
-            "roll_number": f"ROLL-{student.id:04d}",
+            "roll_number": roll_info.get("roll_number") or "Unassigned",
             "student_id": f"STU-{student.id:04d}",
             "email": student.email,
             "department": stu_meta["department"],

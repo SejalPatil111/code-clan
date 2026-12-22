@@ -528,9 +528,25 @@ def attach_activity_to_courses(
 
 def is_coding_test_visible_to_student(db: Session, test_id: int, student_id: int) -> bool:
     """
-    If a coding test is mapped to one or more courses, only students actively enrolled in at least
-    one of those courses may see or submit to it. Unmapped tests remain visible for backward compatibility.
+    Visibility rules for Coding Tests:
+    1. If the test has `is_restricted_assignment = True` (explicitly assigned to selected students /
+       roll numbers / range), ONLY students with a CodingTestStudent row may see or attempt it.
+    2. Otherwise, if mapped to one or more courses via CourseActivity, only students actively enrolled
+       in at least one of those courses may see or submit to it.
+    3. Unmapped open tests remain visible for backward compatibility.
     """
+    test = db.query(CodingTest.id, CodingTest.is_restricted_assignment).filter(CodingTest.id == test_id).first()
+    if test and getattr(test, "is_restricted_assignment", False):
+        assigned = (
+            db.query(CodingTestStudent.id)
+            .filter(
+                CodingTestStudent.coding_test_id == test_id,
+                CodingTestStudent.student_id == student_id,
+            )
+            .first()
+        )
+        return assigned is not None
+
     mapped_cids = [
         cid
         for (cid,) in db.query(CourseActivity.course_id)

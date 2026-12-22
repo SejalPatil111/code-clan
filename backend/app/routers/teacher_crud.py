@@ -347,7 +347,13 @@ def _update_coding_test_impl(
     _validate_date_range(new_start, new_end, "start_time", "end_time")
 
     has_attempts = (
-        db.query(CodingTestStudent.id).filter(CodingTestStudent.coding_test_id == test.id).first() is not None
+        db.query(CodingTestStudent.id)
+        .filter(
+            CodingTestStudent.coding_test_id == test.id,
+            CodingTestStudent.status != "not_started",
+        )
+        .first()
+        is not None
         or db.query(Submission.id).filter(Submission.coding_test_id == test.id).first() is not None
     )
 

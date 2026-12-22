@@ -110,6 +110,7 @@ from app.schemas import (
     AssignmentResponse,
     AuthResponse,
     ChangePasswordRequest,
+    CodingTestAssignRequest,
     CodingTestCreate,
     CodingTestResponse,
     DatasetCreate,
@@ -581,8 +582,21 @@ def reset_password(payload: ResetPasswordRequest, request: Request, response: Re
 
 
 @app.get("/auth/me", response_model=UserResponse, tags=["Auth"])
-def read_current_user(current_user: User = Depends(get_current_user)):
-    return current_user
+def read_current_user(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    from app.services.roll_numbers import get_student_roll_map
+
+    rmap = get_student_roll_map(db, [current_user.id]).get(current_user.id, {}) if current_user.role == "student" else {}
+    return UserResponse(
+        id=current_user.id,
+        name=current_user.name,
+        email=current_user.email,
+        role=current_user.role,
+        created_at=current_user.created_at,
+        roll_number=rmap.get("roll_number"),
+        course_name=rmap.get("course_name"),
+        academic_year=rmap.get("academic_year"),
+        division=rmap.get("division"),
+    )
 
 
 # =========================================================
@@ -648,6 +662,26 @@ def create_user(
             detail="A user with this email address already exists.",
         )
 
+    raw_roll = (user.roll_number or "").strip()
+    if user.course_id is not None:
+        if user.role != "student":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Course enrollment and roll numbers apply to student accounts only.",
+            )
+        if not raw_roll:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Official roll number is required when enrolling a student into an academic class.",
+            )
+        from app.services.courses import require_course_teacher
+        require_course_teacher(db, user.course_id, current_user, require_edit=True)
+    elif raw_roll:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please select a course/class when assigning a roll number.",
+        )
+
     new_user = User(
         name=user.name.strip(),
         email=email,
@@ -655,6 +689,29 @@ def create_user(
     )
     code = _issue_invite(new_user)
     db.add(new_user)
+    db.flush()
+
+    roll_meta = {}
+    if user.course_id is not None:
+        from app.services.courses import enroll_students_in_course, get_course_or_404
+        from app.services.roll_numbers import assign_student_roll_number
+
+        course_obj = get_course_or_404(db, user.course_id)
+        enroll_students_in_course(db, user.course_id, [new_user.id])
+        r_res = assign_student_roll_number(
+            db,
+            course_id=user.course_id,
+            student_id=new_user.id,
+            roll_number=raw_roll,
+        )
+        roll_meta = {
+            "roll_number": r_res["roll_number"],
+            "course_id": course_obj.id,
+            "course_name": course_obj.name,
+            "academic_year": course_obj.academic_year,
+            "division": course_obj.division,
+        }
+
     db.commit()
     db.refresh(new_user)
     delivery = send_invite_email(new_user.email, new_user.name, new_user.role, code, new_user.invite_expires_at)
@@ -667,7 +724,10 @@ def create_user(
         target_role=new_user.role,
         email_status=delivery.status,
     )
-    return _provision_response(new_user, code, delivery)
+    resp = _provision_response(new_user, code, delivery)
+    for k, v in roll_meta.items():
+        setattr(resp, k, v)
+    return resp
 
 
 @app.post("/users/{user_id}/invite", response_model=UserProvisionResponse, tags=["Users"])
@@ -2243,24 +2303,31 @@ def _build_assignment_response(
         for ap in a.problems
         if ap.problem
     ]
+    from app.services.roll_numbers import get_student_roll_map, roll_number_sort_key
+
     stud_list = []
-    for ast in (a.students if include_students else []):
-        if not ast.student:
-            continue
-        computed_st = ast.status
-        if db is not None:
-            st_info = _compute_student_assignment_status(a, ast.student.id, db)
-            computed_st = st_info["my_status"]
-        stud_list.append(
-            AssignedStudentInfo(
-                id=ast.id,
-                student_id=ast.student.id,
-                name=ast.student.name,
-                email=ast.student.email,
-                status=computed_st,
-                assigned_at=ast.assigned_at,
+    if include_students and a.students:
+        stu_ids_for_roll = [ast.student.id for ast in a.students if ast.student]
+        roll_map = get_student_roll_map(db, stu_ids_for_roll) if db is not None else {}
+        for ast in a.students:
+            if not ast.student:
+                continue
+            computed_st = ast.status
+            if db is not None:
+                st_info = _compute_student_assignment_status(a, ast.student.id, db)
+                computed_st = st_info["my_status"]
+            stud_list.append(
+                AssignedStudentInfo(
+                    id=ast.id,
+                    student_id=ast.student.id,
+                    name=ast.student.name,
+                    email=ast.student.email,
+                    roll_number=roll_map.get(ast.student.id, {}).get("roll_number"),
+                    status=computed_st,
+                    assigned_at=ast.assigned_at,
+                )
             )
-        )
+        stud_list.sort(key=lambda s: (roll_number_sort_key(s.roll_number), s.name.lower()))
 
     my_info = (
         _compute_student_assignment_status(a, student_id, db)
@@ -2347,16 +2414,43 @@ def create_assignment(
             db.add(ap)
 
     seen_sids: set[int] = set()
-    for sid in payload.student_ids:
+    target_student_ids: List[int] = list(payload.student_ids or [])
+
+    if payload.roll_number_selection is not None:
+        from app.services.courses import require_course_teacher
+        from app.services.roll_numbers import resolve_roll_number_selection
+
+        rns = payload.roll_number_selection
+        require_course_teacher(db, rns.course_id, current_user, require_edit=True)
+        resolved = resolve_roll_number_selection(
+            db,
+            course_id=rns.course_id,
+            mode=rns.mode,
+            student_ids=rns.student_ids,
+            roll_numbers=rns.roll_numbers if rns.roll_numbers is not None else rns.roll_numbers_text,
+            range_start=rns.range_start,
+            range_end=rns.range_end,
+            activity_type="assignment",
+        )
+        if not resolved["eligible_student_ids"]:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No eligible students matched the selected roll number criteria in this class/division.",
+            )
+        target_student_ids = resolved["eligible_student_ids"]
+
+    for sid in target_student_ids:
         if sid in seen_sids:
             continue
         seen_sids.add(sid)
-        student = db.query(User).filter(User.id == sid).first()
+        student = db.query(User).filter(User.id == sid, User.role == "student").first()
         if student:
             ast = AssignmentStudent(assignment_id=new_assignment.id, student_id=student.id, status="assigned")
             db.add(ast)
 
-    if payload.course_ids:
+    # Link to courses for organizational context. If roll_number_selection was used, do NOT auto-assign
+    # unselected students in the same course!
+    if payload.course_ids and payload.roll_number_selection is None:
         _attach_activity_to_courses(
             db,
             course_ids=payload.course_ids,
@@ -2364,6 +2458,22 @@ def create_assignment(
             activity_id=new_assignment.id,
             actor=current_user,
         )
+    elif payload.roll_number_selection is not None:
+        from app.models import CourseActivity
+        cids_to_link = list(dict.fromkeys([payload.roll_number_selection.course_id] + list(payload.course_ids or [])))
+        for cid in cids_to_link:
+            exists = db.query(CourseActivity.id).filter(
+                CourseActivity.course_id == cid,
+                CourseActivity.activity_type == "assignment",
+                CourseActivity.activity_id == new_assignment.id,
+            ).first()
+            if not exists:
+                db.add(CourseActivity(
+                    course_id=cid,
+                    activity_type="assignment",
+                    activity_id=new_assignment.id,
+                    assigned_by=current_user.id,
+                ))
 
     if isinstance(payload.penalty_policy, dict):
         _upsert_penalty_policy(db, "assignment", new_assignment.id, payload.penalty_policy, actor_id=current_user.id)
@@ -2413,6 +2523,7 @@ def list_assignments(
                     " ".join(p.topic or "" for p in r.problems),
                     " ".join(s.name or "" for s in r.students),
                     " ".join(s.email or "" for s in r.students),
+                    " ".join(s.roll_number or "" for s in r.students),
                 ]
             ).lower()
             if q in haystack:
@@ -2518,6 +2629,14 @@ def _build_practical_response(
     late_cnt = 0
     pending_cnt = 0
 
+    from app.services.roll_numbers import get_student_roll_map, roll_number_sort_key
+
+    roll_map = (
+        get_student_roll_map(db, [ps.student_id for ps in p.students if ps.student])
+        if include_student_list and p.students
+        else {}
+    )
+
     for ps in p.students:
         if not ps.student:
             continue
@@ -2540,6 +2659,7 @@ def _build_practical_response(
                     student_id=ps.student_id,
                     student_name=ps.student.name,
                     student_email=ps.student.email,
+                    roll_number=roll_map.get(ps.student_id, {}).get("roll_number"),
                     assigned_at=ps.assigned_at,
                     submitted_at=ps.submitted_at,
                     evaluated_at=ps.evaluated_at,
@@ -2553,7 +2673,7 @@ def _build_practical_response(
                 )
             )
 
-    stud_infos.sort(key=lambda x: x.student_name.lower())
+    stud_infos.sort(key=lambda x: (roll_number_sort_key(x.roll_number), x.student_name.lower()))
 
     my_status = None
     my_submitted_at = None
@@ -2659,7 +2779,32 @@ def create_academic_practical(
     db.flush()
 
     seen_sids: set[int] = set()
-    for sid in payload.student_ids:
+    target_student_ids: List[int] = list(payload.student_ids or [])
+
+    if payload.roll_number_selection is not None:
+        from app.services.courses import require_course_teacher
+        from app.services.roll_numbers import resolve_roll_number_selection
+
+        rns = payload.roll_number_selection
+        require_course_teacher(db, rns.course_id, current_user, require_edit=True)
+        resolved = resolve_roll_number_selection(
+            db,
+            course_id=rns.course_id,
+            mode=rns.mode,
+            student_ids=rns.student_ids,
+            roll_numbers=rns.roll_numbers if rns.roll_numbers is not None else rns.roll_numbers_text,
+            range_start=rns.range_start,
+            range_end=rns.range_end,
+            activity_type="practical",
+        )
+        if not resolved["eligible_student_ids"]:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No eligible students matched the selected roll number criteria in this class/division.",
+            )
+        target_student_ids = resolved["eligible_student_ids"]
+
+    for sid in target_student_ids:
         if sid in seen_sids:
             continue
         seen_sids.add(sid)
@@ -2673,7 +2818,7 @@ def create_academic_practical(
                 )
             )
 
-    if payload.course_ids:
+    if payload.course_ids and payload.roll_number_selection is None:
         _attach_activity_to_courses(
             db,
             course_ids=payload.course_ids,
@@ -2681,6 +2826,22 @@ def create_academic_practical(
             activity_id=prac.id,
             actor=current_user,
         )
+    elif payload.roll_number_selection is not None:
+        from app.models import CourseActivity
+        cids_to_link = list(dict.fromkeys([payload.roll_number_selection.course_id] + list(payload.course_ids or [])))
+        for cid in cids_to_link:
+            exists = db.query(CourseActivity.id).filter(
+                CourseActivity.course_id == cid,
+                CourseActivity.activity_type == "practical",
+                CourseActivity.activity_id == prac.id,
+            ).first()
+            if not exists:
+                db.add(CourseActivity(
+                    course_id=cid,
+                    activity_type="practical",
+                    activity_id=prac.id,
+                    assigned_by=current_user.id,
+                ))
 
     if isinstance(payload.penalty_policy, dict):
         _upsert_penalty_policy(db, "practical", prac.id, payload.penalty_policy, actor_id=current_user.id)
@@ -2701,9 +2862,31 @@ def bulk_assign_practicals(
     optionally updating deadline and instructions, while preventing duplicate student assignments.
     """
     updated_practicals: List[AcademicPractical] = []
+    target_student_ids: List[int] = list(payload.student_ids or [])
+    if payload.roll_number_selection is not None:
+        from app.services.courses import require_course_teacher
+        from app.services.roll_numbers import resolve_roll_number_selection
+
+        rns = payload.roll_number_selection
+        require_course_teacher(db, rns.course_id, _teacher, require_edit=True)
+        resolved = resolve_roll_number_selection(
+            db,
+            course_id=rns.course_id,
+            mode=rns.mode,
+            student_ids=rns.student_ids,
+            roll_numbers=rns.roll_numbers if rns.roll_numbers is not None else rns.roll_numbers_text,
+            range_start=rns.range_start,
+            range_end=rns.range_end,
+            activity_type="practical",
+        )
+        target_student_ids = resolved["eligible_student_ids"]
+
+    if not target_student_ids:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No valid student IDs or roll numbers matched.")
+
     valid_students = (
         db.query(User)
-        .filter(User.id.in_(payload.student_ids), User.role == "student")
+        .filter(User.id.in_(target_student_ids), User.role == "student")
         .all()
     )
     if not valid_students:
@@ -3047,6 +3230,7 @@ def _build_coding_test_response(
         start_time=t.start_time,
         end_time=t.end_time,
         allow_copy_paste=bool(getattr(t, "allow_copy_paste", False) if getattr(t, "allow_copy_paste", None) is not None else False),
+        is_restricted_assignment=bool(getattr(t, "is_restricted_assignment", False)),
         created_at=t.created_at,
         problems=prob_list,
         enrolled_count=enrolled,
@@ -3125,10 +3309,62 @@ def create_coding_test(
             ctp = CodingTestProblem(coding_test_id=new_test.id, problem_id=new_custom_prob.id, marks=10.0)
             db.add(ctp)
 
-    if payload.course_ids:
+    explicit_sids: List[int] = list(dict.fromkeys(payload.student_ids or []))
+    if payload.roll_number_selection is not None:
+        from app.services.courses import require_course_teacher
+        from app.services.roll_numbers import resolve_roll_number_selection
+
+        rns = payload.roll_number_selection
+        require_course_teacher(db, rns.course_id, current_user, require_edit=True)
+        resolved = resolve_roll_number_selection(
+            db,
+            course_id=rns.course_id,
+            mode=rns.mode,
+            student_ids=rns.student_ids,
+            roll_numbers=rns.roll_numbers if rns.roll_numbers is not None else rns.roll_numbers_text,
+            range_start=rns.range_start,
+            range_end=rns.range_end,
+            activity_type="coding_test",
+        )
+        if not resolved["eligible_student_ids"]:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No eligible students matched the selected roll number criteria in this class/division.",
+            )
+        explicit_sids = resolved["eligible_student_ids"]
+
+    if explicit_sids:
+        new_test.is_restricted_assignment = True
+        now_assign = datetime.utcnow()
+        valid_stu_ids = [
+            uid
+            for (uid,) in db.query(User.id)
+            .filter(User.id.in_(explicit_sids), User.role == "student")
+            .all()
+        ]
+        for sid in dict.fromkeys(valid_stu_ids):
+            db.add(
+                CodingTestStudent(
+                    coding_test_id=new_test.id,
+                    student_id=sid,
+                    assigned_at=now_assign,
+                    status="not_started",
+                    score=0.0,
+                    xp_awarded=False,
+                    xp_awarded_amount=0,
+                )
+            )
+
+    if payload.course_ids or payload.roll_number_selection is not None:
+        cids_to_link = list(
+            dict.fromkeys(
+                list(payload.course_ids or [])
+                + ([payload.roll_number_selection.course_id] if payload.roll_number_selection is not None else [])
+            )
+        )
         _attach_activity_to_courses(
             db,
-            course_ids=payload.course_ids,
+            course_ids=cids_to_link,
             activity_type="coding_test",
             activity_id=new_test.id,
             actor=current_user,
@@ -3140,6 +3376,90 @@ def create_coding_test(
     db.commit()
     db.refresh(new_test)
     return _build_coding_test_response(new_test, db=db)
+
+
+@app.post("/coding-tests/{test_id}/assign", response_model=CodingTestResponse, tags=["Coding Tests"])
+def assign_coding_test_students(
+    test_id: int,
+    payload: CodingTestAssignRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_teacher),
+):
+    """Assign an existing coding test to students via individual IDs or roll-number selection."""
+    test = db.query(CodingTest).filter(CodingTest.id == test_id, CodingTest.archived_at.is_(None)).first()
+    if not test:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Coding test not found.")
+
+    target_sids: List[int] = list(payload.student_ids or [])
+    if payload.roll_number_selection is not None:
+        from app.services.courses import require_course_teacher
+        from app.services.roll_numbers import resolve_roll_number_selection
+
+        rns = payload.roll_number_selection
+        require_course_teacher(db, rns.course_id, current_user, require_edit=True)
+        resolved = resolve_roll_number_selection(
+            db,
+            course_id=rns.course_id,
+            mode=rns.mode,
+            student_ids=rns.student_ids,
+            roll_numbers=rns.roll_numbers if rns.roll_numbers is not None else rns.roll_numbers_text,
+            range_start=rns.range_start,
+            range_end=rns.range_end,
+            activity_type="coding_test",
+            activity_id=test.id,
+        )
+        target_sids = resolved["eligible_student_ids"]
+
+    if not target_sids:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No new eligible students matched the selection (duplicates are skipped).",
+        )
+
+    existing_sids = {
+        sid
+        for (sid,) in db.query(CodingTestStudent.student_id)
+        .filter(CodingTestStudent.coding_test_id == test.id)
+        .all()
+    }
+    valid_sids = {
+        uid for (uid,) in db.query(User.id).filter(User.id.in_(target_sids), User.role == "student").all()
+    }
+    test.is_restricted_assignment = True
+    now_assign = datetime.utcnow()
+    for sid in dict.fromkeys(target_sids):
+        if sid in valid_sids and sid not in existing_sids:
+            db.add(
+                CodingTestStudent(
+                    coding_test_id=test.id,
+                    student_id=sid,
+                    assigned_at=now_assign,
+                    status="not_started",
+                    score=0.0,
+                    xp_awarded=False,
+                    xp_awarded_amount=0,
+                )
+            )
+            existing_sids.add(sid)
+
+    if payload.roll_number_selection is not None:
+        from app.models import CourseActivity
+        exists = db.query(CourseActivity.id).filter(
+            CourseActivity.course_id == payload.roll_number_selection.course_id,
+            CourseActivity.activity_type == "coding_test",
+            CourseActivity.activity_id == test.id,
+        ).first()
+        if not exists:
+            db.add(CourseActivity(
+                course_id=payload.roll_number_selection.course_id,
+                activity_type="coding_test",
+                activity_id=test.id,
+                assigned_by=current_user.id,
+            ))
+
+    db.commit()
+    db.refresh(test)
+    return _build_coding_test_response(test, db=db)
 
 
 @app.get("/coding-tests", response_model=List[CodingTestResponse], tags=["Coding Tests"])

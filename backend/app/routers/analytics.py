@@ -19,6 +19,7 @@ from app.services.courses import (
     get_teacher_scoped_student_ids,
     require_course_member,
 )
+from app.services.roll_numbers import get_student_roll_map, roll_number_sort_key
 from app.models import (
     Assignment,
     AssignmentStudent,
@@ -120,16 +121,22 @@ def compute_student_xp_and_stats(stu_id: int, db: Session) -> dict:
     }
 
 
-def _batch_student_progress(students: List[User], db: Session) -> List[StudentProgress]:
+def _batch_student_progress(
+    students: List[User],
+    db: Session,
+    *,
+    course_id: Optional[int] = None,
+) -> List[StudentProgress]:
     """
     Eliminates N+1 queries across /teacher/students, /teacher/overview, and /student/overview.
-    Computes XP, submission counts, accepted counts, distinct attempted problems, assignment counts,
-    and last_active for N students in ~5 batched SQL queries total.
+    Computes XP, roll number, course context, submission counts, accepted counts, distinct attempted
+    problems, assignment counts, and last_active for N students in ~6 batched SQL queries total.
     """
     if not students:
         return []
     sids = [s.id for s in students]
     xp_map = _compute_batch_xp(db, sids)
+    roll_map = get_student_roll_map(db, sids, course_id=course_id)
 
     sub_agg = (
         db.query(
@@ -163,12 +170,24 @@ def _batch_student_progress(students: List[User], db: Session) -> List[StudentPr
     out: List[StudentProgress] = []
     for stu in students:
         st = xp_map.get(stu.id, {"xp": 0, "tests_completed": 0, "problems_solved": 0})
+        rm = roll_map.get(stu.id, {})
         total_subs, attempted, last_at = sub_stats.get(stu.id, (0, 0, None))
+        is_act = stu.is_active is not False
+        acc_status = "deactivated" if not is_act else ("active" if stu.password_hash else "invited")
         out.append(
             StudentProgress(
                 user_id=stu.id,
                 name=stu.name,
                 email=stu.email,
+                roll_number=rm.get("roll_number"),
+                course_id=rm.get("course_id"),
+                course_name=rm.get("course_name"),
+                academic_year=rm.get("academic_year"),
+                department=rm.get("department"),
+                division=rm.get("division"),
+                account_status=acc_status,
+                is_active=is_act,
+                enrollments=rm.get("enrollments", []),
                 joined_at=stu.created_at,
                 xp=st["xp"],
                 tests_completed=st["tests_completed"],
@@ -304,17 +323,48 @@ def teacher_overview(
 @router.get("/teacher/students", response_model=List[StudentProgress], tags=["Teacher Dashboard"])
 def teacher_student_roster(
     course_id: Optional[int] = Query(None),
+    academic_year: Optional[str] = Query(None),
+    division: Optional[str] = Query(None),
+    roll_number: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    include_inactive: bool = Query(True),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
     allowed_sids = get_teacher_scoped_student_ids(db, current_user, course_id=course_id)
     q = db.query(User).filter(User.role == "student")
+    if not include_inactive:
+        q = q.filter(User.is_active.is_(True))
     if allowed_sids is not None:
         if not allowed_sids:
             return []
         q = q.filter(User.id.in_(allowed_sids))
     students = q.order_by(User.name).all()
-    return _batch_student_progress(students, db)
+    rows = _batch_student_progress(students, db, course_id=course_id)
+
+    if academic_year and academic_year.strip():
+        ay = academic_year.strip().lower()
+        rows = [r for r in rows if ay in (r.academic_year or "").lower()]
+    if division and division.strip():
+        dv = division.strip().lower()
+        rows = [r for r in rows if dv in (r.division or "").lower()]
+    if roll_number and roll_number.strip():
+        rn = roll_number.strip().lower()
+        rows = [r for r in rows if r.roll_number and rn in r.roll_number.lower()]
+    if search and search.strip():
+        sq = search.strip().lower()
+        sq_num = sq.replace("stu-", "").lstrip("0") if sq.startswith("stu-") else sq
+        rows = [
+            r for r in rows
+            if sq in r.name.lower()
+            or sq in r.email.lower()
+            or (r.roll_number and sq in r.roll_number.lower())
+            or sq == str(r.user_id)
+            or (sq_num and sq_num == str(r.user_id))
+            or sq in f"stu-{r.user_id:04d}"
+        ]
+    rows.sort(key=lambda r: (roll_number_sort_key(r.roll_number), r.name.lower()))
+    return rows
 
 
 @router.get("/student/overview", response_model=StudentOverview, tags=["Student Dashboard"])
@@ -364,6 +414,11 @@ def student_overview(
         xp=me.xp,
         rank=rank,
         total_ranked=len(ranking),
+        roll_number=me.roll_number,
+        course_name=me.course_name,
+        academic_year=me.academic_year,
+        division=me.division,
+        enrollments=me.enrollments,
         tests_completed=me.tests_completed,
         tests_available=len(tests),
         problems_solved=me.problems_solved,
@@ -412,6 +467,10 @@ def get_teacher_class_analytics(
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
     course_id: Optional[int] = Query(None),
+    academic_year: Optional[str] = Query(None),
+    division: Optional[str] = Query(None),
+    roll_number: Optional[str] = Query(None),
+    activity_type: Optional[str] = Query(None, pattern="^(coding_test|assignment|practical)$"),
     student_id: Optional[int] = Query(None),
     assignment_id: Optional[int] = Query(None),
     practical_id: Optional[int] = Query(None),
@@ -433,6 +492,10 @@ def get_teacher_class_analytics(
         practical_id=practical_id,
         coding_test_id=coding_test_id,
         course_id=course_id,
+        academic_year=academic_year,
+        division=division,
+        roll_number=roll_number,
+        activity_type=activity_type,
         allowed_student_ids=allowed_sids,
     )
 
@@ -444,6 +507,7 @@ def get_teacher_student_analytics(
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
     course_id: Optional[int] = Query(None),
+    activity_type: Optional[str] = Query(None, pattern="^(coding_test|assignment|practical)$"),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
@@ -462,4 +526,5 @@ def get_teacher_student_analytics(
         end_date=end_date,
         include_activity_records=True,
         course_id=course_id,
+        activity_type=activity_type,
     )

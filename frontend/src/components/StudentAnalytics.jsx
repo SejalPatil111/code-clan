@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  AlertTriangle,
   Award,
   BarChart3,
   BookOpen,
@@ -8,10 +7,12 @@ import {
   Clock,
   Download,
   Flame,
+  Percent,
   RefreshCw,
   ShieldCheck,
   Target,
   TrendingUp,
+  User,
   Zap,
 } from "lucide-react";
 import {
@@ -29,10 +30,11 @@ import { formatDate } from "./format";
 import "./dashboard.css";
 
 /**
- * Reusable Performance Analytics dashboard:
+ * Individual Student Academic Performance Page & Analytics Dashboard:
  * - Student mode (`isTeacherView = false`): loads `/student/analytics/summary`
  * - Teacher drill-down mode (`isTeacherView = true`, `studentId` set): loads `/teacher/analytics/student/{id}`,
- *   enables Excuse/Unexcuse penalty controls and one-click Individual Report Export.
+ *   shows Student Information, Academic Performance, XP History, Submission History, Coding Test Performance,
+ *   Assignment & Practical Performance, plus Excuse/Unexcuse penalty controls and Report Export.
  */
 export default function StudentAnalytics({
   studentId = null,
@@ -43,6 +45,7 @@ export default function StudentAnalytics({
   const [period, setPeriod] = useState("monthly");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
+  const [activityType, setActivityType] = useState("");
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -50,7 +53,7 @@ export default function StudentAnalytics({
   const [busyPenaltyId, setBusyPenaltyId] = useState(null);
 
   const fetchData = useCallback(() => {
-    const params = { period, startDate, endDate };
+    const params = { period, startDate, endDate, activityType };
     const req = isTeacherView && studentId
       ? courseId
         ? fetchCourseStudentAnalytics(courseId, studentId, params)
@@ -65,7 +68,7 @@ export default function StudentAnalytics({
       })
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
-  }, [isTeacherView, studentId, courseId, period, startDate, endDate]);
+  }, [isTeacherView, studentId, courseId, period, startDate, endDate, activityType]);
 
   useEffect(() => {
     fetchData();
@@ -97,6 +100,7 @@ export default function StudentAnalytics({
     }
   };
 
+  const stu = data?.student;
   const s = data?.summary;
   const imp = s?.improvement;
 
@@ -107,15 +111,24 @@ export default function StudentAnalytics({
         <div>
           <h2 style={{ fontSize: 20, display: "flex", alignItems: "center", gap: 8, margin: 0 }}>
             <BarChart3 size={20} color="#4f46e5" />
-            {isTeacherView && data?.student ? `Student Performance: ${data.student.name}` : "My Performance Analytics"}
+            {isTeacherView && stu
+              ? `Student Academic Profile: ${stu.name}${stu.roll_number ? ` (Roll No. ${stu.roll_number})` : ""}`
+              : "My Performance Analytics"}
           </h2>
           <p style={{ color: "var(--text-muted)", fontSize: 13, margin: "4px 0 0" }}>
-            {data ? `Analyzing ${data.start_date} to ${data.end_date}` : "Weekly and monthly progress, coding accuracy, and deadline impact"}
-            {isTeacherView && data?.student?.email ? ` · ${data.student.email}` : ""}
+            {data ? `Analyzing ${data.start_date} to ${data.end_date}` : "Weekly and monthly progress, coding accuracy, and academic records"}
+            {isTeacherView && stu?.email ? ` · ${stu.email}` : ""}
           </p>
         </div>
 
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <select className="form-select" value={activityType} onChange={(e) => setActivityType(e.target.value)}>
+            <option value="">All Activity Types</option>
+            <option value="coding_test">Coding Tests</option>
+            <option value="assignment">Assignments</option>
+            <option value="practical">Practicals</option>
+          </select>
+
           <select
             className="form-select"
             value={period}
@@ -143,7 +156,7 @@ export default function StudentAnalytics({
             <RefreshCw size={13} /> Refresh
           </button>
 
-          {isTeacherView && data?.student && (
+          {isTeacherView && stu && (
             <button className="btn btn-primary btn-sm" onClick={() => setShowExport(true)}>
               <Download size={13} /> Export Report
             </button>
@@ -151,7 +164,7 @@ export default function StudentAnalytics({
 
           {onClose && (
             <button className="btn btn-outline btn-sm" onClick={onClose}>
-              Close
+              Back
             </button>
           )}
         </div>
@@ -159,8 +172,93 @@ export default function StudentAnalytics({
 
       {error && <div className="auth-error">{error}</div>}
 
-      {/* Summary KPIs */}
+      {/* Section A: Student Information */}
+      {stu && (
+        <SectionCard
+          title={
+            <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <User size={16} /> Student Information
+            </span>
+          }
+        >
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12, fontSize: 13 }}>
+            <div>
+              <div style={{ color: "var(--text-muted)", fontSize: 11.5 }}>Student Name</div>
+              <div style={{ fontWeight: 700 }}>{stu.name}</div>
+            </div>
+            <div>
+              <div style={{ color: "var(--text-muted)", fontSize: 11.5 }}>Roll Number</div>
+              <div style={{ fontWeight: 700, fontFamily: "monospace", color: "var(--primary)" }}>
+                {stu.roll_number || "Unassigned"}
+              </div>
+            </div>
+            <div>
+              <div style={{ color: "var(--text-muted)", fontSize: 11.5 }}>Email</div>
+              <div style={{ fontWeight: 600 }}>{stu.email}</div>
+            </div>
+            <div>
+              <div style={{ color: "var(--text-muted)", fontSize: 11.5 }}>Course / Class</div>
+              <div style={{ fontWeight: 600 }}>{stu.course_name || "Unenrolled"}</div>
+            </div>
+            <div>
+              <div style={{ color: "var(--text-muted)", fontSize: 11.5 }}>Academic Year</div>
+              <div style={{ fontWeight: 600 }}>{stu.academic_year || "N/A"}</div>
+            </div>
+            <div>
+              <div style={{ color: "var(--text-muted)", fontSize: 11.5 }}>Division</div>
+              <div style={{ fontWeight: 600 }}>{stu.division || "N/A"}</div>
+            </div>
+            <div>
+              <div style={{ color: "var(--text-muted)", fontSize: 11.5 }}>Total XP</div>
+              <div style={{ fontWeight: 800, color: "#8b5cf6" }}>{s ? `${s.total_xp} XP` : "—"}</div>
+            </div>
+            <div>
+              <div style={{ color: "var(--text-muted)", fontSize: 11.5 }}>Account Status</div>
+              <span className={`badge ${stu.account_status === "active" ? "badge-easy" : stu.account_status === "deactivated" ? "badge-hard" : "badge-medium"}`}>
+                {stu.account_status || "active"}
+              </span>
+            </div>
+          </div>
+        </SectionCard>
+      )}
+
+      {/* Section B: Academic Performance Summary KPIs */}
       <div className="stat-grid">
+        <StatCard
+          icon={Percent}
+          label="Overall Submission %"
+          value={s ? `${s.overall_submission_pct ?? 0}%` : "…"}
+          hint={s ? `${s.total_submitted_activities ?? 0} / ${s.total_assigned_activities ?? 0} assigned` : ""}
+          color="#0d9488"
+        />
+        <StatCard
+          icon={Award}
+          label="Average Marks"
+          value={s ? `${s.average_marks}%` : "…"}
+          hint="After deadline adjustments"
+          color="#0ea5e9"
+        />
+        <StatCard
+          icon={Zap}
+          label="Total XP"
+          value={s ? `${s.total_xp} XP` : "…"}
+          hint={s && s.xp_deducted > 0 ? `-${s.xp_deducted} XP penalty deducted` : "No XP deductions"}
+          color="#8b5cf6"
+        />
+        <StatCard
+          icon={BookOpen}
+          label="Pending / Overdue"
+          value={s ? `${s.pending_activities ?? 0} / ${s.overdue_activities ?? 0}` : "…"}
+          hint={s ? `Late: ${s.late_submissions} · Missed: ${s.missed_deadlines}` : ""}
+          color="#ef4444"
+        />
+        <StatCard
+          icon={Clock}
+          label="Tests / Assign. / Prac."
+          value={s ? `${s.completed_coding_tests}/${s.total_coding_tests} · ${s.completed_assignments}/${s.total_assignments} · ${s.completed_practicals}/${s.total_practicals}` : "…"}
+          hint="Completed / Assigned"
+          color="#6366f1"
+        />
         <StatCard
           icon={Target}
           label="Problems Solved"
@@ -176,41 +274,166 @@ export default function StudentAnalytics({
           color="#10b981"
         />
         <StatCard
-          icon={Award}
-          label="Average Marks"
-          value={s ? `${s.average_marks}%` : "…"}
-          hint="After deadline adjustments"
-          color="#0ea5e9"
-        />
-        <StatCard
-          icon={Zap}
-          label="Net XP"
-          value={s ? `${s.total_xp} XP` : "…"}
-          hint={s && s.xp_deducted > 0 ? `-${s.xp_deducted} XP penalty deducted` : "No XP deductions"}
-          color="#8b5cf6"
-        />
-        <StatCard
           icon={Flame}
           label="Coding Streak"
           value={s ? `${s.current_streak}d` : "…"}
           hint={s ? `Longest: ${s.longest_streak}d` : ""}
           color="#f97316"
         />
-        <StatCard
-          icon={BookOpen}
-          label="Assignments / Practicals"
-          value={s ? `${s.completed_assignments}/${s.total_assignments} · ${s.completed_practicals}/${s.total_practicals}` : "…"}
-          hint={s ? `Tests: ${s.completed_coding_tests}/${s.total_coding_tests}` : ""}
-          color="#6366f1"
-        />
-        <StatCard
-          icon={AlertTriangle}
-          label="Late / Missed"
-          value={s ? `${s.late_submissions} / ${s.missed_deadlines}` : "…"}
-          hint={s && s.total_penalty_marks > 0 ? `-${s.total_penalty_marks} marks deducted` : "On track"}
-          color="#ef4444"
-        />
       </div>
+
+      {/* Section D: Unified Submission History */}
+      <SectionCard title={`Submission History (${data?.submission_history?.length || 0})`}>
+        {!data || !data.submission_history || data.submission_history.length === 0 ? (
+          <EmptyState>{loading ? "Loading submission history…" : "No assigned activities found."}</EmptyState>
+        ) : (
+          <div className="table-container">
+            <table className="clan-table">
+              <thead>
+                <tr>
+                  <th>Activity Name</th>
+                  <th>Activity Type</th>
+                  <th>Assignment Date</th>
+                  <th>Submission Date</th>
+                  <th>Submission Status</th>
+                  <th>Marks Obtained</th>
+                  <th>Max Marks</th>
+                  <th>XP Earned</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.submission_history.map((item, idx) => (
+                  <tr key={`${item.activity_type}-${item.activity_id}-${idx}`}>
+                    <td style={{ fontWeight: 600 }}>{item.activity_name}</td>
+                    <td>{item.activity_type}</td>
+                    <td style={{ fontSize: 12 }}>{item.assigned_date ? formatDate(item.assigned_date, true) : "—"}</td>
+                    <td style={{ fontSize: 12 }}>{item.submitted_at ? formatDate(item.submitted_at, true) : "—"}</td>
+                    <td>
+                      <span className={`badge ${item.is_overdue ? "badge-hard" : item.submitted_at ? "badge-easy" : "badge-medium"}`}>
+                        {item.status}
+                      </span>
+                    </td>
+                    <td style={{ fontWeight: 600 }}>{item.marks_obtained !== null && item.marks_obtained !== undefined ? item.marks_obtained : "—"}</td>
+                    <td>{item.max_marks}</td>
+                    <td style={{ fontWeight: 700, color: "#8b5cf6" }}>+{item.xp_earned || 0} XP</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </SectionCard>
+
+      {/* Section E & F: Coding Test Performance + Assignment & Practical Performance */}
+      <div className="dash-grid-2">
+        <SectionCard title={`Coding Test Performance (${data?.coding_test_records?.length || 0})`}>
+          {!data?.coding_test_records?.length ? (
+            <EmptyState>No coding tests assigned.</EmptyState>
+          ) : (
+            <div className="table-container">
+              <table className="clan-table">
+                <thead>
+                  <tr>
+                    <th>Test</th>
+                    <th>Status</th>
+                    <th>Marks</th>
+                    <th>%</th>
+                    <th>Submitted</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.coding_test_records.map((ct) => {
+                    const pct = ct.max_marks > 0 ? Math.round((ct.final_marks / ct.max_marks) * 100) : 0;
+                    return (
+                      <tr key={ct.id}>
+                        <td style={{ fontWeight: 600 }}>{ct.title}</td>
+                        <td>{ct.status}</td>
+                        <td>{ct.final_marks} / {ct.max_marks}</td>
+                        <td>{pct}%</td>
+                        <td style={{ fontSize: 12 }}>{ct.submitted_at ? formatDate(ct.submitted_at, true) : "—"}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </SectionCard>
+
+        <SectionCard title={`Assignment & Practical Performance (${(data?.assignment_records?.length || 0) + (data?.practical_records?.length || 0)})`}>
+          {(!data?.assignment_records?.length && !data?.practical_records?.length) ? (
+            <EmptyState>No assignments or practicals assigned.</EmptyState>
+          ) : (
+            <div className="table-container">
+              <table className="clan-table">
+                <thead>
+                  <tr>
+                    <th>Activity</th>
+                    <th>Type</th>
+                    <th>Status</th>
+                    <th>Marks</th>
+                    <th>Submitted</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(data.assignment_records || []).map((a) => (
+                    <tr key={`a-${a.id}`}>
+                      <td style={{ fontWeight: 600 }}>{a.title}</td>
+                      <td>Assignment</td>
+                      <td>{a.status}</td>
+                      <td>{a.final_marks} / {a.max_marks}</td>
+                      <td style={{ fontSize: 12 }}>{a.submitted_at ? formatDate(a.submitted_at, true) : "—"}</td>
+                    </tr>
+                  ))}
+                  {(data.practical_records || []).map((p) => (
+                    <tr key={`p-${p.id}`}>
+                      <td style={{ fontWeight: 600 }}>#{p.practical_number}: {p.title}</td>
+                      <td>Practical</td>
+                      <td>{p.status}</td>
+                      <td>{p.final_marks} / {p.max_marks}</td>
+                      <td style={{ fontSize: 12 }}>{p.submitted_at ? formatDate(p.submitted_at, true) : "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </SectionCard>
+      </div>
+
+      {/* Section C: XP History */}
+      <SectionCard title={`XP History (${data?.xp_history?.length || 0})`}>
+        {!data?.xp_history?.length ? (
+          <EmptyState>No XP events recorded yet.</EmptyState>
+        ) : (
+          <div className="table-container">
+            <table className="clan-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Activity</th>
+                  <th>Type</th>
+                  <th>Status</th>
+                  <th>XP Change</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.xp_history.map((xh, i) => (
+                  <tr key={i}>
+                    <td style={{ fontSize: 12 }}>{xh.date ? formatDate(xh.date, true) : "—"}</td>
+                    <td style={{ fontWeight: 600 }}>{xh.activity_name}</td>
+                    <td>{xh.activity_type}</td>
+                    <td>{xh.status}</td>
+                    <td style={{ fontWeight: 700, color: xh.xp_change < 0 ? "#dc2626" : "#059669" }}>
+                      {xh.xp_change > 0 ? `+${xh.xp_change}` : xh.xp_change} XP
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </SectionCard>
 
       {/* Weekly & Monthly Charts */}
       <div className="dash-grid-2">
@@ -252,7 +475,7 @@ export default function StudentAnalytics({
         </SectionCard>
       </div>
 
-      {/* Topic-wise Performance & Strengths/Weaknesses */}
+      {/* Topic-wise Performance */}
       <SectionCard
         title={
           <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -385,9 +608,9 @@ export default function StudentAnalytics({
         )}
       </SectionCard>
 
-      {/* Recent Submissions (especially helpful in Teacher Student Drilldown) */}
+      {/* Recent Code Submissions */}
       {isTeacherView && data?.recent_submissions?.length > 0 && (
-        <SectionCard title="Recent Submissions">
+        <SectionCard title="Recent Code Submissions">
           <div className="table-container">
             <table className="clan-table">
               <thead>
@@ -417,12 +640,12 @@ export default function StudentAnalytics({
         </SectionCard>
       )}
 
-      {showExport && data?.student && (
+      {showExport && stu && (
         <ExportReportsModal
-          students={[data.student]}
+          students={[stu]}
           courseId={courseId}
           courseName={data?.course?.name || ""}
-          defaultStudentId={data.student.id}
+          defaultStudentId={stu.id}
           defaultScope="student"
           onClose={() => setShowExport(false)}
         />

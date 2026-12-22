@@ -155,10 +155,16 @@ export function fetchManagedUsers({ role, status, search } = {}) {
   });
 }
 
-export function createUser({ name, email, role = "student" }) {
+export function createUser({ name, email, role = "student", course_id = null, roll_number = null }) {
   return request("/users", {
     method: "POST",
-    body: { name, email, role },
+    body: {
+      name,
+      email,
+      role,
+      course_id: course_id ? Number(course_id) : null,
+      roll_number: roll_number ? String(roll_number).trim() : null,
+    },
     errorMessage: "Failed to provision user",
   });
 }
@@ -404,8 +410,25 @@ export function fetchTeacherOverview() {
   return request("/teacher/overview", { errorMessage: "Failed to load teacher dashboard" });
 }
 
-export function fetchStudentRoster() {
-  return request("/teacher/students", { errorMessage: "Failed to load student roster" });
+export function fetchStudentRoster({
+  courseId = "",
+  academicYear = "",
+  division = "",
+  rollNumber = "",
+  search = "",
+  includeInactive = true,
+} = {}) {
+  return request(
+    withQuery("/teacher/students", {
+      course_id: courseId || undefined,
+      academic_year: academicYear || undefined,
+      division: division || undefined,
+      roll_number: rollNumber || undefined,
+      search: search || undefined,
+      include_inactive: includeInactive ? "true" : "false",
+    }),
+    { errorMessage: "Failed to load student roster" }
+  );
 }
 
 export function fetchStudentOverview() {
@@ -463,6 +486,17 @@ export function deletePractical(practicalId) {
 export function fetchAdminUsers({ search = "", role = "", status = "", skip = 0, limit = 100 } = {}) {
   return request(withQuery("/admin/users", { search, role, status, skip, limit }), {
     errorMessage: "Failed to load admin user list",
+  });
+}
+
+export function adminEnrollStudent(userId, { course_id, roll_number }) {
+  return request(`/admin/users/${userId}/enroll`, {
+    method: "POST",
+    body: {
+      course_id: Number(course_id),
+      roll_number: String(roll_number).trim(),
+    },
+    errorMessage: "Failed to enroll student with roll number",
   });
 }
 
@@ -648,6 +682,10 @@ export function fetchTeacherClassAnalytics({
   startDate = "",
   endDate = "",
   courseId = "",
+  academicYear = "",
+  division = "",
+  rollNumber = "",
+  activityType = "",
   studentId = "",
   assignmentId = "",
   practicalId = "",
@@ -659,6 +697,10 @@ export function fetchTeacherClassAnalytics({
       start_date: startDate || undefined,
       end_date: endDate || undefined,
       course_id: courseId || undefined,
+      academic_year: academicYear || undefined,
+      division: division || undefined,
+      roll_number: rollNumber || undefined,
+      activity_type: activityType || undefined,
       student_id: studentId || undefined,
       assignment_id: assignmentId || undefined,
       practical_id: practicalId || undefined,
@@ -668,12 +710,17 @@ export function fetchTeacherClassAnalytics({
   );
 }
 
-export function fetchTeacherStudentAnalytics(studentId, { period = "monthly", startDate = "", endDate = "" } = {}) {
+export function fetchTeacherStudentAnalytics(
+  studentId,
+  { period = "monthly", startDate = "", endDate = "", activityType = "", courseId = "" } = {}
+) {
   return request(
     withQuery(`/teacher/analytics/student/${studentId}`, {
       period,
       start_date: startDate || undefined,
       end_date: endDate || undefined,
+      activity_type: activityType || undefined,
+      course_id: courseId || undefined,
     }),
     { errorMessage: "Failed to load individual student analytics" }
   );
@@ -824,14 +871,56 @@ export function transferCourseOwnership(courseId, newOwnerId) {
   });
 }
 
-export function fetchCourseStudents(courseId, { search = "", includeInactive = false } = {}) {
+export function fetchCourseStudents(courseId, { search = "", rollNumber = "", sortBy = "roll_number", includeInactive = false } = {}) {
   return request(
     withQuery(`/courses/${courseId}/students`, {
       search: search || undefined,
+      roll_number: rollNumber || undefined,
+      sort_by: sortBy || undefined,
       include_inactive: includeInactive ? "true" : undefined,
     }),
     { errorMessage: "Failed to load enrolled students" }
   );
+}
+
+export function updateStudentRollNumber(courseId, studentId, rollNumber) {
+  return request(`/courses/${courseId}/students/${studentId}/roll-number`, {
+    method: "PUT",
+    body: { roll_number: rollNumber === "" ? null : String(rollNumber) },
+    errorMessage: "Failed to update roll number",
+  });
+}
+
+export function bulkUpdateRollNumbers(courseId, entries) {
+  return request(`/courses/${courseId}/students/roll-numbers/bulk`, {
+    method: "POST",
+    body: { entries },
+    errorMessage: "Failed to bulk assign roll numbers",
+  });
+}
+
+export function previewRollNumberSelection(courseId, payload) {
+  return request(`/courses/${courseId}/students/resolve-selection`, {
+    method: "POST",
+    body: payload,
+    errorMessage: "Failed to preview student selection",
+  });
+}
+
+export function assignCodingTestStudents(testId, payload) {
+  return request(`/coding-tests/${testId}/assign`, {
+    method: "POST",
+    body: payload,
+    errorMessage: "Failed to assign coding test",
+  });
+}
+
+export function previewCourseCreationStudents(payload) {
+  return request("/courses/preview-students", {
+    method: "POST",
+    body: payload,
+    errorMessage: "Failed to preview students for course/clan",
+  });
 }
 
 export function fetchAvailableCourseStudents(courseId, search = "") {
@@ -995,6 +1084,9 @@ export function createReportJob({
   period = "monthly",
   startDate = "",
   endDate = "",
+  academicYear = "",
+  division = "",
+  rollNumber = "",
   activityType = "",
   submissionStatus = "",
   includeCharts = true,
@@ -1009,6 +1101,9 @@ export function createReportJob({
       period,
       start_date: startDate || null,
       end_date: endDate || null,
+      academic_year: academicYear || null,
+      division: division || null,
+      roll_number: rollNumber || null,
       activity_type: activityType || null,
       submission_status: submissionStatus || null,
       include_charts: Boolean(includeCharts),

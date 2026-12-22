@@ -14,12 +14,17 @@ class UserBase(BaseModel):
 
 
 class UserCreate(UserBase):
-    pass
+    course_id: Optional[int] = None
+    roll_number: Optional[str] = Field(None, max_length=40)
 
 
 class UserResponse(UserBase):
     id: int
     created_at: Optional[datetime] = None
+    roll_number: Optional[str] = None
+    course_name: Optional[str] = None
+    academic_year: Optional[str] = None
+    division: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -68,6 +73,7 @@ class UserProvisionResponse(UserResponse):
     email_sent: bool = False
     email_status: str = "not_configured"  # sent | not_configured | failed
     email_message: Optional[str] = None
+    course_id: Optional[int] = None
 
 
 class LoginRequest(BaseModel):
@@ -350,6 +356,17 @@ class AssignmentProblemItem(BaseModel):
     marks: float = 10.0
 
 
+class RollNumberSelectionInput(BaseModel):
+    """Structured roll-number-based assignment selection (individual | range | entire_class | multiple)."""
+    course_id: int
+    mode: str = Field(..., pattern="^(individual|range|entire_class|multiple)$")
+    student_ids: Optional[List[int]] = None
+    roll_numbers: Optional[List[str]] = None
+    roll_numbers_text: Optional[str] = None
+    range_start: Optional[int] = Field(None, ge=1)
+    range_end: Optional[int] = Field(None, ge=1)
+
+
 class AssignmentCreate(BaseModel):
     title: str = Field(..., min_length=3, max_length=200)
     description: Optional[str] = None
@@ -360,6 +377,7 @@ class AssignmentCreate(BaseModel):
     problem_ids: List[int] = []
     student_ids: List[int] = []
     course_ids: List[int] = []
+    roll_number_selection: Optional[RollNumberSelectionInput] = None
     penalty_policy: Optional[Dict[str, Any]] = None
 
 
@@ -368,6 +386,7 @@ class AssignedStudentInfo(BaseModel):
     student_id: int
     name: str
     email: str
+    roll_number: Optional[str] = None
     status: str
     assigned_at: Optional[datetime] = None
 
@@ -424,12 +443,14 @@ class AcademicPracticalCreate(BaseModel):
     max_marks: float = Field(10.0, gt=0, le=500)
     student_ids: List[int] = []
     course_ids: List[int] = []
+    roll_number_selection: Optional[RollNumberSelectionInput] = None
     penalty_policy: Optional[Dict[str, Any]] = None
 
 
 class AcademicPracticalBulkAssign(BaseModel):
     practical_ids: List[int] = Field(..., min_length=1)
-    student_ids: List[int] = Field(..., min_length=1)
+    student_ids: List[int] = []
+    roll_number_selection: Optional[RollNumberSelectionInput] = None
     deadline: Optional[datetime] = None
     objectives: Optional[str] = None
 
@@ -453,6 +474,7 @@ class AcademicPracticalStudentInfo(BaseModel):
     student_id: int
     student_name: str
     student_email: str
+    roll_number: Optional[str] = None
     assigned_at: Optional[datetime] = None
     submitted_at: Optional[datetime] = None
     evaluated_at: Optional[datetime] = None
@@ -536,8 +558,15 @@ class CodingTestCreate(BaseModel):
     allow_copy_paste: bool = False
     problem_ids: List[int] = []  # existing question bank problem IDs
     custom_problems: Optional[List[NewCustomProblemInput]] = []  # uniquely created test questions
+    student_ids: List[int] = []  # optional explicit student assignments
     course_ids: List[int] = []
+    roll_number_selection: Optional[RollNumberSelectionInput] = None
     penalty_policy: Optional[Dict[str, Any]] = None
+
+
+class CodingTestAssignRequest(BaseModel):
+    student_ids: List[int] = []
+    roll_number_selection: Optional[RollNumberSelectionInput] = None
 
 
 class CodingTestResponse(BaseModel):
@@ -550,6 +579,7 @@ class CodingTestResponse(BaseModel):
     start_time: Optional[datetime] = None
     end_time: Optional[datetime] = None
     allow_copy_paste: bool = False
+    is_restricted_assignment: bool = False
     created_at: Optional[datetime] = None
     problems: List[AssignedProblemInfo] = []
     enrolled_count: int = 0
@@ -593,6 +623,15 @@ class StudentProgress(BaseModel):
     user_id: int
     name: str
     email: str
+    roll_number: Optional[str] = None
+    course_id: Optional[int] = None
+    course_name: Optional[str] = None
+    academic_year: Optional[str] = None
+    department: Optional[str] = None
+    division: Optional[str] = None
+    account_status: str = "active"
+    is_active: bool = True
+    enrollments: List[Dict[str, Any]] = []
     joined_at: Optional[datetime] = None
     xp: int = 0
     tests_completed: int = 0
@@ -625,6 +664,11 @@ class StudentOverview(BaseModel):
     xp: int
     rank: Optional[int] = None
     total_ranked: int
+    roll_number: Optional[str] = None
+    course_name: Optional[str] = None
+    academic_year: Optional[str] = None
+    division: Optional[str] = None
+    enrollments: List[Dict[str, Any]] = []
     tests_completed: int
     tests_available: int
     problems_solved: int = 0

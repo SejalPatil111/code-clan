@@ -598,6 +598,15 @@ class CodingTest(Base):
         default=False
     )
 
+    # When True, only students with an explicit CodingTestStudent row may see/attempt this test.
+    # Defaults to False so all existing course-mapped / open coding tests behave identically.
+    is_restricted_assignment = Column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="0",
+    )
+
     # Soft delete: archived rows are hidden from normal lists but keep all student history.
     archived_at = Column(DateTime, nullable=True, index=True)
 
@@ -688,6 +697,11 @@ class CodingTestStudent(Base):
         Integer,
         ForeignKey("users.id"),
         nullable=False
+    )
+
+    assigned_at = Column(
+        DateTime,
+        nullable=True
     )
 
     started_at = Column(
@@ -1119,6 +1133,9 @@ class CourseMembership(Base):
     role = Column(String(20), nullable=False, default="student")  # student | teacher
     # For teachers: owner | editor | viewer. Null for students.
     teacher_role = Column(String(20), nullable=True)
+    # Official academic roll number scoped strictly to this course/class/division/year.
+    # NULL means unassigned. Never auto-generated and never replaces users.id.
+    roll_number = Column(String(40), nullable=True)
     enrollment_status = Column(String(20), nullable=False, default="active", server_default="active")  # active | removed | transferred
     joined_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
@@ -1128,7 +1145,9 @@ class CourseMembership(Base):
 
     __table_args__ = (
         UniqueConstraint("course_id", "user_id", name="uq_course_membership_course_user"),
+        UniqueConstraint("course_id", "roll_number", name="uq_course_membership_course_roll"),
         Index("ix_course_mem_course_role_status", "course_id", "role", "enrollment_status"),
+        Index("ix_course_mem_course_roll", "course_id", "roll_number"),
         Index("ix_course_mem_user", "user_id"),
     )
 
