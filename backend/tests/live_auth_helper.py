@@ -41,26 +41,29 @@ def _http_json(api_base: str, method: str, path: str, body: dict | None = None, 
 
 
 def _issue_invite_code(email: str, name: str, role: str = "teacher") -> str:
-    # 1. Direct DB access (when running inside the backend container)
-    backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-    if backend_dir not in sys.path:
-        sys.path.insert(0, backend_dir)
-    try:
-        from app.database import SessionLocal
-        from app.user_admin import issue_invite
-    except ImportError:
-        SessionLocal = None
-        issue_invite = None
-
-    if SessionLocal is not None and issue_invite is not None:
-        db = SessionLocal()
+    # 1. Direct DB access ONLY when running inside the backend container (avoids hitting a
+    #    host-side in-memory SQLite test engine from earlier pytest modules).
+    if os.path.exists("/.dockerenv"):
+        backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
         try:
-            _, code, _ = issue_invite(db, email, role=role, name=name)
-            return code
-        finally:
-            db.close()
+            from app.database import SessionLocal
+            from app.user_admin import issue_invite
+        except ImportError:
+            SessionLocal = None
+            issue_invite = None
 
-    # 2. Host invocation fallback via docker compose exec
+        if SessionLocal is not None and issue_invite is not None:
+            db = SessionLocal()
+            try:
+                _, code, _ = issue_invite(db, email, role=role, name=name)
+                return code
+            finally:
+                db.close()
+
+    # 2. Host invocation via docker compose exec (provisions directly in the live stack DB)
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
     proc = subprocess.run(
         [
             "docker",
@@ -79,6 +82,7 @@ def _issue_invite_code(email: str, name: str, role: str = "teacher") -> str:
             "--role",
             role,
         ],
+        cwd=repo_root,
         capture_output=True,
         text=True,
         timeout=30,
@@ -106,4 +110,6 @@ def provision_and_login_teacher(api_base: str, name: str, email: str, password: 
     )
     if code not in (200, 201):
         raise RuntimeError(f"Teacher activation failed ({code}): {data}")
+    if data.get("user", {}).get("role") != "teacher":
+        raise RuntimeError(f"Expected activated account role='teacher', got: {data.get('user')}")
     return data["access_token"], data["user"]

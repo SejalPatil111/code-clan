@@ -762,7 +762,7 @@ class UniversalExecutionEngineTests(unittest.TestCase):
             self.assertEqual(g["status"], "Accepted", g)
             self.assertEqual(g["score"], 10.0)
 
-        code, metrics = _api("GET", "/execution/metrics")
+        code, metrics = _api("GET", "/execution/metrics", token=self.teacher_token)
         self.assertEqual(code, 200)
         self.assertEqual(metrics["runtime_security"]["container_verification_failures"], 0)
         self.assertEqual(metrics["runtime_security"]["active_sandbox_containers"], [])

@@ -280,7 +280,7 @@ def test_course_xp_isolation_leaderboard_analytics_and_exports(client, world):
         elif fmt == "xlsx":
             wb = load_workbook(io.BytesIO(r_exp.content))
             assert "Leaderboard" in wb.sheetnames
-            assert "Student-Wise Performance" in wb.sheetnames
+            assert "Class Performance" in wb.sheetnames
         elif fmt == "pdf":
             assert r_exp.content.startswith(b"%PDF-")
         elif fmt == "docx":

@@ -155,8 +155,9 @@ unset BOOT_TOKEN
 ```
 
 ### Step 8: Provision Least-Privilege Backup Restore User
+*(Prompts interactively for `MYSQL_ROOT_PASSWORD` once — root password is never persisted in the backend container environment.)*
 ```bash
-docker compose -f docker-compose.prod.yml exec backend python -m scripts.provision_restore_user
+docker compose -f docker-compose.prod.yml exec -it backend python -m scripts.provision_restore_user
 ```
 
 ### Step 9: Check Service Health & Production Verification

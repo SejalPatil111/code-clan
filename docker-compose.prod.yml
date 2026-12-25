@@ -34,12 +34,18 @@ services:
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
+      - --max-connections=200
     volumes:
       - mysql_data:/var/lib/mysql
     networks:
       - backend_net
     security_opt:
       - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
     healthcheck:
       test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql -h 127.0.0.1 -u \"$$MYSQL_USER\" -e 'SELECT 1' \"$$MYSQL_DATABASE\" > /dev/null"]
       interval: 10s
@@ -60,6 +66,11 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 384M
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -99,6 +110,11 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
 
   grader:
     build:
@@ -109,6 +125,9 @@ services:
       DATABASE_URL: mysql+pymysql://${MYSQL_USER:-codeclan_user}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE:-codeclan}?charset=utf8mb4
       GRADER_INTERNAL_TOKEN: ${GRADER_INTERNAL_TOKEN:?Set GRADER_INTERNAL_TOKEN in .env (>=32 random chars, different from SECRET_KEY)}
       SQL_ECHO: "false"
+      DB_POOL_SIZE: ${GRADER_DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${GRADER_DB_MAX_OVERFLOW:-5}
+      DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-30}
       DB_CONNECT_RETRIES: ${DB_CONNECT_RETRIES:-15}
       DB_CONNECT_DELAY_SECONDS: ${DB_CONNECT_DELAY_SECONDS:-3}
       DOCKER_HOST: tcp://docker-socket-proxy:2375
@@ -168,6 +187,9 @@ services:
       # so the client IP used by rate limiting/audit logs is taken from that header.
       TRUST_PROXY_HEADERS: "true"
       SQL_ECHO: "false"
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-10}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-15}
+      DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-30}
       DB_CONNECT_RETRIES: ${DB_CONNECT_RETRIES:-15}
       DB_CONNECT_DELAY_SECONDS: ${DB_CONNECT_DELAY_SECONDS:-3}
       EXECUTION_ENV: "production"
@@ -233,6 +255,11 @@ services:
         condition: service_healthy
       grader:
         condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1536M
 
   report-worker:
     build:
@@ -247,6 +274,9 @@ services:
       REPORT_STORAGE_DIR: /var/lib/codeclan/reports
       REPORT_JOB_TTL_SECONDS: ${REPORT_JOB_TTL_SECONDS:-1800}
       SQL_ECHO: "false"
+      DB_POOL_SIZE: ${REPORT_DB_POOL_SIZE:-3}
+      DB_MAX_OVERFLOW: ${REPORT_DB_MAX_OVERFLOW:-5}
+      DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-30}
     volumes:
       - report_tmp:/var/lib/codeclan/reports
       - codeclan_backups:/backups
@@ -300,6 +330,11 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
 
   # Optional HTTPS front door:  docker compose -f docker-compose.prod.yml --profile https up -d
   # Set DOMAIN (e.g. codeclan.example.edu) and CORS_ORIGINS=https://<DOMAIN> in .env.

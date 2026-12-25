@@ -459,7 +459,7 @@ class TestDataManagementAndCrud(unittest.TestCase):
             db=self.db,
             current_user=self.teacher_editor,
         )
-        self.assertEqual(updated["title"], "Lab Assignment 1 (Revised)")
+        self.assertEqual(updated.title, "Lab Assignment 1 (Revised)")
 
     def test_content_impact_and_safe_permanent_delete_protection(self):
         impact_used = get_content_deletion_impact("problem", self.problem.id, db=self.db, current_user=self.teacher_a)

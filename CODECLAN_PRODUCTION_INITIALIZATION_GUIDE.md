@@ -99,10 +99,10 @@ CodeClan never ships a default admin username or password. The first department 
 
 ## 5. Provisioning Least-Privilege Backup Restore User
 
-Before opening the platform, provision the dedicated least-privilege MySQL user for Level-3 isolated restore drills (so production never uses MySQL `root`):
+Before opening the platform, provision the dedicated least-privilege MySQL user for Level-3 isolated restore drills (so production never uses MySQL `root`). When run interactively, it prompts once for `MYSQL_ROOT_PASSWORD` without storing it in the backend container:
 
 ```bash
-docker compose -f docker-compose.prod.yml exec backend python -m scripts.provision_restore_user
+docker compose -f docker-compose.prod.yml exec -it backend python -m scripts.provision_restore_user
 ```
 
 ---

@@ -312,11 +312,21 @@ def _run_bounded_process(cmd: List[str], stdin_bytes: bytes, timeout_sec: float,
                 pass
         t_out.join(timeout=3)
         t_err.join(timeout=3)
+        rc = proc.returncode if proc.returncode is not None else -1
+        oom_killed = False
+        if rc == 137 and not timed_out:
+            try:
+                ins = _docker(["inspect", "-f", "{{.State.OOMKilled}}", container_name], timeout=5)
+                if ins.returncode == 0:
+                    oom_killed = ins.stdout.decode("utf-8", "replace").strip().lower() == "true"
+            except Exception:
+                pass
         return {
-            "returncode": proc.returncode if proc.returncode is not None else -1,
+            "returncode": rc,
             "stdout": b"".join(chunks["out"]).decode("utf-8", errors="replace"),
             "stderr": b"".join(chunks["err"]).decode("utf-8", errors="replace"),
             "timed_out": timed_out, "output_exceeded": state["exceeded"],
+            "oom_killed": oom_killed,
             "elapsed_ms": round((time.perf_counter() - start_ts) * 1000.0, 2), "internal_error": False,
         }
     finally:
@@ -579,7 +589,14 @@ class SandboxExecutor:
         if res["output_exceeded"]:
             return SingleTestExecutionResult(STATUS_RUNTIME_ERROR, False, res["stdout"][:2000], res["elapsed_ms"],
                                              f"Output Limit Exceeded: program produced more than {max_out // 1024} KB of output.")
-        if res["timed_out"] or res["returncode"] == 152:
+        if res["timed_out"] or res["returncode"] == 152 or (
+            res["returncode"] == 137
+            and not res.get("oom_killed", False)
+            and res["elapsed_ms"] >= wall * 1000.0
+            and "MemoryError" not in (res["stderr"] or "")
+            and "bad_alloc" not in (res["stderr"] or "")
+            and "OutOfMemoryError" not in (res["stderr"] or "")
+        ):
             return SingleTestExecutionResult(STATUS_TLE, False, res["stdout"][:2000], round(wall * 1000.0, 2),
                                              f"Time Limit Exceeded (>{wall:.1f}s).")
         rc = res["returncode"]
@@ -587,7 +604,7 @@ class SandboxExecutor:
         if rc != 0:
             if "Cannot connect to the Docker daemon" in stderr_clean or "Unable to find image" in stderr_clean or "Unknown runtime" in stderr_clean:
                 return SingleTestExecutionResult(STATUS_INTERNAL_ERROR, False, "", res["elapsed_ms"], f"Sandbox unavailable: {stderr_clean[:MAX_ERROR_CHARS]}")
-            if rc == 137 or "MemoryError" in stderr_clean or "bad_alloc" in stderr_clean or "OutOfMemoryError" in stderr_clean:
+            if res.get("oom_killed", False) or rc == 137 or "MemoryError" in stderr_clean or "bad_alloc" in stderr_clean or "OutOfMemoryError" in stderr_clean:
                 msg = f"Memory Limit Exceeded ({mem_label})."
                 if stderr_clean:
                     msg = f"{msg}\n{stderr_clean[:MAX_ERROR_CHARS]}"

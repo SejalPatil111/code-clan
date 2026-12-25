@@ -23,6 +23,11 @@ import threading
 from typing import Any, Dict, Optional
 
 try:
+    import fcntl  # POSIX cross-process file locking (Linux production multi-worker safety)
+except ImportError:
+    fcntl = None  # type: ignore
+
+try:
     from zoneinfo import ZoneInfo
 except Exception:
     ZoneInfo = None  # type: ignore
@@ -131,21 +136,58 @@ def get_scheduler_status() -> Dict[str, Any]:
     }
 
 
+def _acquire_cross_process_lock():
+    """Acquire a non-blocking cross-process lockfile in BACKUP_DIR (prevents duplicate runs under uvicorn --workers N)."""
+    if fcntl is None:
+        return None
+    lock_path = get_backup_dir() / ".scheduler.lock"
+    fh = open(lock_path, "a+")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fh
+    except OSError:
+        fh.close()
+        return False
+
+
+def _release_cross_process_lock(fh) -> None:
+    if fh is None or fh is False or fcntl is None:
+        return
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        fh.close()
+    except OSError:
+        pass
+
+
 def run_scheduled_backup_cycle(
     db: Session,
     *,
     actor_id: Optional[int] = None,
     is_missed_recovery: bool = False,
     run_restore_test: Optional[bool] = None,
+    skip_if_already_ran_today: bool = False,
 ) -> Dict[str, Any]:
     """Execute one full backup -> verify -> optional restore test -> retention cycle safely."""
     if not _SCHEDULER_RUN_LOCK.acquire(blocking=False):
+        return {"status": "skipped_already_running"}
+
+    proc_lock = _acquire_cross_process_lock()
+    if proc_lock is False:
+        _SCHEDULER_RUN_LOCK.release()
         return {"status": "skipped_already_running"}
 
     cfg = _schedule_config()
     now_local = datetime.now(cfg["tz_obj"])
     today_str = now_local.strftime("%Y-%m-%d")
     state = _load_state()
+    if skip_if_already_ran_today and state.get("last_scheduled_run_date") == today_str:
+        _release_cross_process_lock(proc_lock)
+        _SCHEDULER_RUN_LOCK.release()
+        return {"status": "skipped_already_ran_today"}
 
     try:
         backup = create_and_verify_backup_v2(db, actor_id=actor_id or 0)
@@ -235,6 +277,7 @@ def run_scheduled_backup_cycle(
         logger.exception("Scheduled backup cycle failed")
         return {"status": "failed", "error": err_msg}
     finally:
+        _release_cross_process_lock(proc_lock)
         _SCHEDULER_RUN_LOCK.release()
 
 
@@ -258,7 +301,7 @@ def _scheduler_loop() -> None:
                     is_missed = (now_local - scheduled_today) > timedelta(minutes=10)
                     db = SessionLocal()
                     try:
-                        run_scheduled_backup_cycle(db, is_missed_recovery=is_missed)
+                        run_scheduled_backup_cycle(db, is_missed_recovery=is_missed, skip_if_already_ran_today=True)
                     finally:
                         db.close()
         except Exception:

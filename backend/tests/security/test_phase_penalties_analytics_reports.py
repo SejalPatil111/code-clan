@@ -395,7 +395,7 @@ def test_student_and_teacher_analytics_and_all_four_exports(client, world):
         rx = client.get(f"/teacher/reports/export?category={cat}&format=xlsx{sid_q}", headers=teacher_h)
         assert rx.status_code == 200
         wb = load_workbook(io.BytesIO(rx.content))
-        assert wb.sheetnames[0] in ("Class Overview", "Student Summary")
+        assert wb.sheetnames[0] in ("Class Performance", "Class Overview", "Student Summary")
 
         # CSV
         rc = client.get(f"/teacher/reports/export?category={cat}&format=csv{sid_q}", headers=teacher_h)

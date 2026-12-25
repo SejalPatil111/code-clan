@@ -196,13 +196,13 @@ def test_advanced_class_and_student_reports_all_formats_and_accuracy(client, wor
         json={"reason": "Approved hackathon participation"},
     ).status_code == 200
 
-    # --- 1. CLASS EXCEL REPORT (8 sheets + 25 columns + native chart) ---
+    # --- 1. CLASS EXCEL REPORT (8 sheets + 11 performance columns + summary + native chart) ---
     r_cls_xlsx = client.get(f"/courses/{c_id}/reports/export?category=class_report&format=xlsx", headers=teacher_h)
     assert r_cls_xlsx.status_code == 200
     wb = load_workbook(io.BytesIO(r_cls_xlsx.content))
     expected_sheets = [
-        "Class Overview",
-        "Student-Wise Performance",
+        "Class Performance",
+        "Detailed Activity Report",
         "Coding Test Summary",
         "Assignment Summary",
         "Practical Summary",
@@ -211,9 +211,9 @@ def test_advanced_class_and_student_reports_all_formats_and_accuracy(client, wor
         "Missing Submissions",
     ]
     assert wb.sheetnames == expected_sheets
-    ws_stu = wb["Student-Wise Performance"]
-    assert ws_stu.max_column == 25
-    assert ws_stu.max_row == 3  # 1 header + 2 enrolled students (Alice & Bob)
+    ws_stu = wb["Class Performance"]
+    assert ws_stu.max_column == 11
+    assert ws_stu.max_row >= 3  # header + 2 enrolled students (Alice & Bob) + embedded Class Summary
     assert len(ws_stu._charts) >= 1  # Native Excel chart embedded
 
     # --- 2. INDIVIDUAL STUDENT EXCEL REPORT (Weighted Avg + 'Not Submitted' + Excused) ---
@@ -248,8 +248,8 @@ def test_advanced_class_and_student_reports_all_formats_and_accuracy(client, wor
     with zipfile.ZipFile(io.BytesIO(r_zip.content)) as zf:
         names = zf.namelist()
         assert "00_overview.csv" in names
-        assert any("student-wise_performance.csv" in n for n in names)
-        assert len(names) == 8
+        assert any("class_performance.csv" in n for n in names)
+        assert len(names) == 9
 
     r_pdf = client.get(f"/courses/{c_id}/reports/export?category=class_report&format=pdf", headers=teacher_h)
     assert r_pdf.status_code == 200 and r_pdf.content.startswith(b"%PDF-")

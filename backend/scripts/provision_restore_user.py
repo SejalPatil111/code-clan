@@ -9,6 +9,7 @@ Usage:
 """
 from __future__ import annotations
 
+import getpass
 import os
 from pathlib import Path
 import re
@@ -38,13 +39,18 @@ def provision_restore_user() -> dict:
     restore_user = os.getenv("BACKUP_RESTORE_USER", "codeclan_restore_tester").strip() or "codeclan_restore_tester"
     restore_pass = os.getenv("BACKUP_RESTORE_PASSWORD", "").strip()
     root_pass = os.getenv("MYSQL_ROOT_PASSWORD", "").strip()
+    if not root_pass and sys.stdin.isatty():
+        root_pass = getpass.getpass("MySQL root password (one-time, not stored in backend env): ").strip()
 
     if not USERNAME_RE.match(restore_user) or restore_user.lower() == "root":
         raise RuntimeError("BACKUP_RESTORE_USER must be a non-root alphanumeric/underscore name (3-32 chars).")
     if len(restore_pass) < 12:
         raise RuntimeError("BACKUP_RESTORE_PASSWORD must be at least 12 characters.")
     if not root_pass:
-        raise RuntimeError("MYSQL_ROOT_PASSWORD is required once to provision the least-privilege restore user.")
+        raise RuntimeError(
+            "MYSQL_ROOT_PASSWORD is required once to provision the least-privilege restore user. "
+            "Pass it via `-e MYSQL_ROOT_PASSWORD=...` or run interactively with a TTY."
+        )
 
     # Escape single quotes safely for SQL literal
     safe_pass = restore_pass.replace("\\", "\\\\").replace("'", "\\'")

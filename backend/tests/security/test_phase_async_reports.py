@@ -102,7 +102,7 @@ def test_async_report_job_lifecycle_owner_isolation_rbac_and_expiry(client, worl
     assert r_dl.headers.get("x-content-type-options") == "nosniff"
     assert "no-store" in (r_dl.headers.get("cache-control") or "")
     wb = load_workbook(io.BytesIO(r_dl.content))
-    assert "Student-Wise Performance" in wb.sheetnames
+    assert "Class Performance" in wb.sheetnames
     assert len(wb.sheetnames) == 8
 
     # 6. Teacher A lists jobs and sees this job

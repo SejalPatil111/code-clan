@@ -21,13 +21,24 @@ if not DATABASE_URL:
         "or in the root .env used by docker compose."
     )
 
-engine = create_engine(
-    DATABASE_URL,
-    echo=os.getenv("SQL_ECHO", "true").lower() == "true",
+DB_POOL_SIZE = int(os.getenv("DB_POOL_SIZE", "5"))
+DB_MAX_OVERFLOW = int(os.getenv("DB_MAX_OVERFLOW", "10"))
+DB_POOL_TIMEOUT = int(os.getenv("DB_POOL_TIMEOUT", "30"))
+
+_engine_kwargs = {
+    "echo": os.getenv("SQL_ECHO", "false").lower() == "true",
     # Transparently replace connections dropped by MySQL (restarts, wait_timeout).
-    pool_pre_ping=True,
-    pool_recycle=3600,
-)
+    "pool_pre_ping": True,
+    "pool_recycle": 3600,
+}
+if not DATABASE_URL.startswith("sqlite"):
+    _engine_kwargs.update(
+        pool_size=DB_POOL_SIZE,
+        max_overflow=DB_MAX_OVERFLOW,
+        pool_timeout=DB_POOL_TIMEOUT,
+    )
+
+engine = create_engine(DATABASE_URL, **_engine_kwargs)
 
 SessionLocal = sessionmaker(
     autocommit=False,
