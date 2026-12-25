@@ -18,6 +18,11 @@
   
   --border-light: #e2e8f0;     /* Slate 200 */
   --border-subtle: #cbd5e1;    /* Slate 300 */
+  --border: #e2e8f0;           /* Standard border alias */
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
   
   --primary: #2563eb;          /* Royal Blue */
   --primary-hover: #1d4ed8;
@@ -73,4 +78,15 @@ body {
 }
 ::-webkit-scrollbar-thumb:hover {
   background: #94a3b8;
+}
+
+/* Accessible focus outlines for keyboard navigation */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }

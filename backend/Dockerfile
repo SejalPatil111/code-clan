@@ -9,14 +9,23 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# Install MySQL client tools (mysqldump + mysql) for complete SQL backups and
+# isolated restoration verification, without unnecessary recommended packages.
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends default-mysql-client && \
+    rm -rf /var/lib/apt/lists/*
+
 # Install dependencies first so this layer is cached between code changes.
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Unprivileged runtime user + private report artifact storage directory.
+# Unprivileged runtime user + private report artifact storage & persistent backup mountpoint.
+# Docker initializes an empty named volume mounted at /backups with this exact
+# ownership (appuser:appuser, UID/GID 10001) and restrictive mode (0750).
 RUN useradd --create-home --uid 10001 appuser && \
-    mkdir -p /var/lib/codeclan/reports && \
-    chown -R appuser:appuser /var/lib/codeclan
+    mkdir -p /var/lib/codeclan/reports /backups && \
+    chown -R appuser:appuser /var/lib/codeclan /backups && \
+    chmod 0750 /backups
 
 COPY --chown=appuser:appuser . .
 

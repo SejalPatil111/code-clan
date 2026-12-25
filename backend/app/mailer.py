@@ -56,6 +56,113 @@ def is_smtp_configured() -> bool:
     return bool(_smtp_config()["host"])
 
 
+def get_smtp_health() -> dict:
+    """Return safe, secret-free SMTP configuration status for admin health checks."""
+    cfg = _smtp_config()
+    host = cfg["host"]
+    auth_mode = "none"
+    if cfg["user"] and cfg["password"]:
+        auth_mode = "username_password"
+    elif cfg["user"]:
+        auth_mode = "username_only_missing_password"
+    transport = "ssl" if cfg["use_ssl"] else ("starttls" if cfg["use_tls"] else "plain")
+    warnings = []
+    if not host:
+        warnings.append("SMTP_HOST is not set; email delivery is disabled (manual code fallback active).")
+    if cfg["user"] and not cfg["password"]:
+        warnings.append("SMTP_USER is set but SMTP_PASSWORD is empty.")
+    if host and transport == "plain":
+        warnings.append("Neither SMTP_USE_TLS nor SMTP_USE_SSL is enabled; credentials may be sent unencrypted.")
+    return {
+        "configured": bool(host),
+        "host": host or None,
+        "port": cfg["port"],
+        "from_address": cfg["from_addr"],
+        "username_configured": bool(cfg["user"]),
+        "password_configured": bool(cfg["password"]),
+        "auth_mode": auth_mode,
+        "transport": transport,
+        "app_public_url": cfg["app_url"],
+        "warnings": warnings,
+    }
+
+
+def test_smtp_connection(send_test_to: Optional[str] = None) -> dict:
+    """
+    Validate SMTP connectivity, TLS/SSL handshake, and authentication.
+    Optionally sends a non-sensitive configuration verification email to `send_test_to`.
+    Never returns or logs SMTP_PASSWORD.
+    """
+    cfg = _smtp_config()
+    if not cfg["host"]:
+        return {
+            "ok": False,
+            "status": "not_configured",
+            "message": "SMTP_HOST is not configured. Set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, and SMTP_FROM in .env.",
+        }
+
+    try:
+        context = ssl.create_default_context()
+        if cfg["use_ssl"]:
+            with smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=cfg["timeout"], context=context) as server:
+                server.ehlo()
+                if cfg["user"]:
+                    server.login(cfg["user"], cfg["password"])
+                if send_test_to:
+                    msg = EmailMessage()
+                    msg["Subject"] = "CodeClan SMTP Configuration Test"
+                    msg["From"] = cfg["from_addr"]
+                    msg["To"] = send_test_to
+                    msg.set_content(
+                        "This is a verification email from CodeClan confirming that department SMTP delivery is working.\n"
+                        f"Configured App URL: {cfg['app_public_url']}\n"
+                    )
+                    server.send_message(msg)
+        else:
+            with smtplib.SMTP(cfg["host"], cfg["port"], timeout=cfg["timeout"]) as server:
+                server.ehlo()
+                if cfg["use_tls"]:
+                    server.starttls(context=context)
+                    server.ehlo()
+                if cfg["user"]:
+                    server.login(cfg["user"], cfg["password"])
+                if send_test_to:
+                    msg = EmailMessage()
+                    msg["Subject"] = "CodeClan SMTP Configuration Test"
+                    msg["From"] = cfg["from_addr"]
+                    msg["To"] = send_test_to
+                    msg.set_content(
+                        "This is a verification email from CodeClan confirming that department SMTP delivery is working.\n"
+                        f"Configured App URL: {cfg['app_public_url']}\n"
+                    )
+                    server.send_message(msg)
+        logger.info("smtp_test_ok host=%s port=%s sent_test=%s", cfg["host"], cfg["port"], bool(send_test_to))
+        return {
+            "ok": True,
+            "status": "ok",
+            "test_email_sent": bool(send_test_to),
+            "message": (
+                f"SMTP connection and test email delivery to {send_test_to} succeeded."
+                if send_test_to
+                else f"SMTP connection and authentication to {cfg['host']}:{cfg['port']} succeeded."
+            ),
+        }
+    except smtplib.SMTPAuthenticationError:
+        logger.warning("smtp_test_failed reason=auth_error host=%s", cfg["host"])
+        return {
+            "ok": False,
+            "status": "auth_failed",
+            "message": "SMTP authentication failed. Verify SMTP_USER and SMTP_PASSWORD (use an App Password if required).",
+        }
+    except Exception as exc:
+        logger.warning("smtp_test_failed error_type=%s host=%s", type(exc).__name__, cfg["host"])
+        return {
+            "ok": False,
+            "status": "connection_failed",
+            "message": f"SMTP connection failed ({type(exc).__name__}). Verify SMTP_HOST, SMTP_PORT, TLS/SSL settings, and outbound firewall rules.",
+        }
+
+
 def _send_email(to_email: str, subject: str, text_body: str, html_body: str, kind: str) -> EmailDeliveryResult:
     cfg = _smtp_config()
     if not cfg["host"]:

@@ -54,7 +54,68 @@ def get_gemini_model() -> str:
 
 def is_gemini_configured() -> bool:
     key = os.getenv("GEMINI_API_KEY", "").strip()
-    return bool(key) and not key.lower().startswith("your_")
+    if not key:
+        return False
+    low = key.lower()
+    if low.startswith("your_") or low.startswith("change-me") or "placeholder" in low:
+        return False
+    return True
+
+
+def get_gemini_health() -> dict:
+    """Return safe, secret-free Gemini AI Mentor integration status for admin diagnostics."""
+    configured = is_gemini_configured()
+    model = get_gemini_model()
+    warnings = []
+    if not configured:
+        warnings.append("GEMINI_API_KEY is not set; AI Mentor will return 503 while the rest of CodeClan operates normally.")
+    return {
+        "configured": configured,
+        "model": model,
+        "timeout_seconds": get_timeout_seconds(),
+        "max_output_tokens": get_max_output_tokens(),
+        "max_prompt_chars": get_max_prompt_chars(),
+        "warnings": warnings,
+    }
+
+
+def test_gemini_connection() -> dict:
+    """
+    Perform a minimal live check against the configured Gemini API key and model.
+    Never logs or returns GEMINI_API_KEY.
+    """
+    if not is_gemini_configured():
+        return {
+            "ok": False,
+            "status": "not_configured",
+            "model": get_gemini_model(),
+            "message": "GEMINI_API_KEY is not configured. Set a department-owned key in .env.",
+        }
+    try:
+        reply = generate_mentor_reply(
+            [("user", "Reply with exactly the word READY.")],
+            level="beginner",
+            language=None,
+        )
+        return {
+            "ok": True,
+            "status": "ok",
+            "model": get_gemini_model(),
+            "message": f"Gemini API key and model '{get_gemini_model()}' responded successfully ({len(reply)} chars).",
+        }
+    except MentorQuotaError as exc:
+        return {"ok": False, "status": "quota_exceeded", "model": get_gemini_model(), "message": str(exc)}
+    except MentorTimeoutError as exc:
+        return {"ok": False, "status": "timeout", "model": get_gemini_model(), "message": str(exc)}
+    except MentorUnavailableError as exc:
+        return {"ok": False, "status": "unavailable", "model": get_gemini_model(), "message": str(exc)}
+    except Exception as exc:
+        return {
+            "ok": False,
+            "status": "error",
+            "model": get_gemini_model(),
+            "message": f"Gemini check failed ({type(exc).__name__}).",
+        }
 
 
 def get_max_prompt_chars() -> int:
@@ -140,6 +201,10 @@ def generate_mentor_reply(
         status_code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
         msg_lower = str(exc).lower()
         logger.warning("mentor_api_error model=%s error_type=%s status=%s", model_id, type(exc).__name__, status_code)
+        if status_code in (401, 403) or "api_key_invalid" in msg_lower or "api key not valid" in msg_lower or "permission_denied" in msg_lower:
+            raise MentorUnavailableError(
+                "Configured GEMINI_API_KEY was rejected by Google Gemini (invalid key or insufficient permissions). Update GEMINI_API_KEY in .env."
+            ) from exc
         if status_code == 404 or "not_found" in msg_lower:
             raise MentorUnavailableError(
                 f"Configured Gemini model '{model_id}' is not available for this API key. Update GEMINI_MODEL in .env."

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Search,
   RefreshCw,
   UserPlus,
   KeyRound,
@@ -13,6 +12,9 @@ import {
   UserX,
   UserCheck,
   Mail,
+  Trash2,
+  BarChart3,
+  AlertTriangle,
 } from "lucide-react";
 import {
   adminEnrollStudent,
@@ -22,11 +24,25 @@ import {
   fetchAdminUsers,
   fetchCourses,
   fetchManagedUsers,
+  fetchStudentDeletionPreview,
   issueUserResetCode,
+  permanentlyDeleteStudent,
   reactivateUser,
   reissueUserInvite,
 } from "../api";
-import { EmptyState } from "./ui";
+import StudentAnalytics from "./StudentAnalytics";
+import {
+  ConfirmationModal,
+  EmptyState,
+  ErrorState,
+  FilterDropdown,
+  LoadingSpinner,
+  PageHeader,
+  Pagination,
+  SearchBar,
+  SectionCard,
+  SuccessNotification,
+} from "./ui";
 import { formatDate } from "./format";
 import "./dashboard.css";
 
@@ -72,6 +88,17 @@ export default function UserManagement({ currentUser }) {
   const [issued, setIssued] = useState(null); // { kind, email, role, code, expiresAt, emailSent, emailStatus, emailMessage }
   const [copied, setCopied] = useState(false);
   const [busyId, setBusyId] = useState(null);
+  const [viewHistoryStudentId, setViewHistoryStudentId] = useState(null);
+  const [confirmAction, setConfirmAction] = useState(null); // { title, description, variant, confirmLabel, onConfirm }
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 25;
+
+  // Admin permanent student deletion modal state
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deletePreview, setDeletePreview] = useState(null);
+  const [deleteLoadingPreview, setDeleteLoadingPreview] = useState(false);
+  const [deleteConfirmEmail, setDeleteConfirmEmail] = useState("");
+  const [deletingStudent, setDeletingStudent] = useState(false);
 
   useEffect(() => {
     fetchCourses({ status: "active" })
@@ -237,51 +264,98 @@ export default function UserManagement({ currentUser }) {
     }
   };
 
-  const handleRoleChange = async (user, newRole) => {
+  const handleRoleChange = (user, newRole) => {
     const verb = newRole === "teacher" ? "Promote" : "Demote";
-    if (
-      !window.confirm(
-        `${verb} ${user.name} (${user.email}) to ${ROLE_LABEL[newRole]}? Their existing sessions will be signed out.`
-      )
-    ) {
-      return;
-    }
+    setConfirmAction({
+      title: `${verb} User Role`,
+      description: `${verb} ${user.name} (${user.email}) to ${ROLE_LABEL[newRole]}? Their existing sessions will be signed out.`,
+      variant: "warning",
+      confirmLabel: `${verb} to ${ROLE_LABEL[newRole]}`,
+      onConfirm: async () => {
+        setError(null);
+        setNotice(null);
+        setBusyId(user.id);
+        try {
+          await changeUserRole(user.id, newRole);
+          setNotice(`${user.name} is now a ${ROLE_LABEL[newRole]}.`);
+          setConfirmAction(null);
+          load();
+        } catch (err) {
+          setError(err.message);
+          setConfirmAction(null);
+        } finally {
+          setBusyId(null);
+        }
+      },
+    });
+  };
+
+  const handleToggleActive = (user) => {
+    const deactivating = user.is_active !== false;
+    setConfirmAction({
+      title: deactivating ? "Deactivate User Account" : "Reactivate User Account",
+      description: deactivating
+        ? `Deactivate ${user.name} (${user.email})? They will be logged out immediately and unable to log in, while all academic records remain preserved.`
+        : `Reactivate ${user.name} (${user.email}) so they can log in again?`,
+      variant: deactivating ? "danger" : "primary",
+      confirmLabel: deactivating ? "Deactivate Account" : "Reactivate Account",
+      onConfirm: async () => {
+        setError(null);
+        setNotice(null);
+        setBusyId(user.id);
+        try {
+          if (deactivating) {
+            await deactivateUser(user.id);
+            setNotice(`${user.name} has been deactivated.`);
+          } else {
+            await reactivateUser(user.id);
+            setNotice(`${user.name} has been reactivated.`);
+          }
+          setConfirmAction(null);
+          load();
+        } catch (err) {
+          setError(err.message);
+          setConfirmAction(null);
+        } finally {
+          setBusyId(null);
+        }
+      },
+    });
+  };
+
+  const openDeleteModal = async (u) => {
+    setDeleteTarget(u);
+    setDeletePreview(null);
+    setDeleteConfirmEmail("");
+    setDeleteLoadingPreview(true);
     setError(null);
-    setNotice(null);
-    setBusyId(user.id);
     try {
-      await changeUserRole(user.id, newRole);
-      setNotice(`${user.name} is now a ${ROLE_LABEL[newRole]}.`);
-      load();
+      const preview = await fetchStudentDeletionPreview(u.id);
+      setDeletePreview(preview);
     } catch (err) {
       setError(err.message);
+      setDeleteTarget(null);
     } finally {
-      setBusyId(null);
+      setDeleteLoadingPreview(false);
     }
   };
 
-  const handleToggleActive = async (user) => {
-    const deactivating = user.is_active !== false;
-    const msg = deactivating
-      ? `Deactivate ${user.name} (${user.email})? They will be logged out immediately and unable to log in, while all academic records remain preserved.`
-      : `Reactivate ${user.name} (${user.email}) so they can log in again?`;
-    if (!window.confirm(msg)) return;
+  const handleConfirmPermanentDelete = async (e) => {
+    e.preventDefault();
+    if (!deleteTarget) return;
+    setDeletingStudent(true);
     setError(null);
     setNotice(null);
-    setBusyId(user.id);
     try {
-      if (deactivating) {
-        await deactivateUser(user.id);
-        setNotice(`${user.name} has been deactivated.`);
-      } else {
-        await reactivateUser(user.id);
-        setNotice(`${user.name} has been reactivated.`);
-      }
+      const res = await permanentlyDeleteStudent(deleteTarget.id, deleteConfirmEmail.trim());
+      setNotice(`Permanently deleted student ${res.deleted_student?.name || deleteTarget.name} and associated records.`);
+      setDeleteTarget(null);
+      setDeletePreview(null);
       load();
     } catch (err) {
       setError(err.message);
     } finally {
-      setBusyId(null);
+      setDeletingStudent(false);
     }
   };
 
@@ -293,75 +367,113 @@ export default function UserManagement({ currentUser }) {
     });
   };
 
+  if (viewHistoryStudentId) {
+    return (
+      <StudentAnalytics
+        studentId={viewHistoryStudentId}
+        isTeacherView={true}
+        onClose={() => setViewHistoryStudentId(null)}
+      />
+    );
+  }
+
+  const totalPages = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const pagedVisible = visible.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+
   return (
-    <div className="card">
-      <div className="section-head" style={{ flexWrap: "wrap" }}>
-        <div>
-          <h3 style={{ fontSize: 18 }}>
-            {isAdmin ? "Admin User Management" : "Users & Invites"} ({users.length})
-          </h3>
-          <p style={{ color: "var(--text-muted)", fontSize: 13 }}>
-            {isAdmin
-              ? "Manage all registered users, promote/demote roles, deactivate or reactivate accounts, and send invitations."
-              : "Invite students and issue password-reset codes. Teacher accounts are managed by an admin."}
-            {" "}
-            {counts.deactivated > 0 && `${counts.deactivated} deactivated. `}
-            {counts.invited + counts.invite_expired + counts.not_invited > 0 &&
-              `${counts.invited} invited, ${counts.invite_expired} expired, ${counts.not_invited} without invite.`}
-          </p>
-        </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          <div style={{ position: "relative" }}>
-            <Search size={14} style={{ position: "absolute", left: 10, top: 11, color: "var(--text-muted)" }} />
-            <input
-              className="form-input"
-              style={{ paddingLeft: 30, width: 220 }}
-              placeholder="Search name, email or role"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
-          {isAdmin && (
-            <select className="form-select" value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
-              <option value="">All roles</option>
-              <option value="student">Students</option>
-              <option value="teacher">Teachers</option>
-              <option value="admin">Admins</option>
-            </select>
-          )}
-          <select className="form-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-            <option value="">All statuses</option>
-            <option value="active">Active</option>
-            {isAdmin && <option value="deactivated">Deactivated</option>}
-            <option value="invited">Invited</option>
-            <option value="invite_expired">Invite expired</option>
-            <option value="not_invited">No invite</option>
-          </select>
-          {isAdmin && (
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12.5, cursor: "pointer" }}>
-              <input
-                type="checkbox"
-                checked={onlyUnassignedRoll}
-                onChange={(e) => setOnlyUnassignedRoll(e.target.checked)}
-              />
-              Unassigned Roll No. Only
-            </label>
-          )}
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => {
-              setShowForm((v) => !v);
-              setError(null);
+    <div className="dash">
+      <PageHeader
+        title={`${isAdmin ? "Admin User Management" : "Users & Invites"} (${users.length})`}
+        description={`${
+          isAdmin
+            ? "Manage all registered users, promote/demote roles, deactivate or reactivate accounts, and send invitations."
+            : "Invite students and issue password-reset codes. Teacher accounts are managed by an admin."
+        }${counts.deactivated > 0 ? ` ${counts.deactivated} deactivated.` : ""}${
+          counts.invited + counts.invite_expired + counts.not_invited > 0
+            ? ` ${counts.invited} invited, ${counts.invite_expired} expired, ${counts.not_invited} without invite.`
+            : ""
+        }`}
+        icon={ShieldCheck}
+        actions={
+          <>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                setShowForm((v) => !v);
+                setError(null);
+              }}
+            >
+              <UserPlus size={14} /> {showForm ? "Cancel" : "Invite User"}
+            </button>
+            <button type="button" className="btn btn-outline" onClick={load} disabled={isLoading}>
+              <RefreshCw size={14} className={isLoading ? "spin-icon" : ""} /> Refresh
+            </button>
+          </>
+        }
+      />
+
+      <div className="filter-bar">
+        <SearchBar
+          value={query}
+          onChange={(v) => {
+            setQuery(v);
+            setPage(1);
+          }}
+          placeholder="Search name, email, roll no. or role"
+          ariaLabel="Search users"
+          width={250}
+        />
+        {isAdmin && (
+          <FilterDropdown
+            value={roleFilter}
+            onChange={(v) => {
+              setRoleFilter(v);
+              setPage(1);
             }}
-          >
-            <UserPlus size={14} /> {showForm ? "Cancel" : "Invite User"}
-          </button>
-          <button type="button" className="btn btn-outline" onClick={load} disabled={isLoading}>
-            <RefreshCw size={14} /> Refresh
-          </button>
-        </div>
+            placeholder="All roles"
+            options={[
+              { value: "student", label: "Students" },
+              { value: "teacher", label: "Teachers" },
+              { value: "admin", label: "Admins" },
+            ]}
+          />
+        )}
+        <FilterDropdown
+          value={statusFilter}
+          onChange={(v) => {
+            setStatusFilter(v);
+            setPage(1);
+          }}
+          placeholder="All statuses"
+          options={[
+            { value: "active", label: "Active" },
+            ...(isAdmin ? [{ value: "deactivated", label: "Deactivated" }] : []),
+            { value: "invited", label: "Invited" },
+            { value: "invite_expired", label: "Invite expired" },
+            { value: "not_invited", label: "No invite" },
+          ]}
+        />
+        {isAdmin && (
+          <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              checked={onlyUnassignedRoll}
+              onChange={(e) => {
+                setOnlyUnassignedRoll(e.target.checked);
+                setPage(1);
+              }}
+            />
+            Unassigned Roll No. Only
+          </label>
+        )}
       </div>
+
+      <SuccessNotification message={notice} onDismiss={() => setNotice(null)} />
+      <ErrorState message={error} onDismiss={() => setError(null)} />
+
+      <SectionCard>
 
       {showForm && (
         <form
@@ -513,42 +625,31 @@ export default function UserManagement({ currentUser }) {
         </div>
       )}
 
-      {notice && (
-        <div
-          style={{
-            padding: "10px 14px",
-            marginBottom: 14,
-            borderRadius: 8,
-            background: "#eff6ff",
-            border: "1px solid #bfdbfe",
-            color: "#1e40af",
-            fontSize: 13,
-          }}
-        >
-          {notice}
-        </div>
-      )}
-
-      {error && <div className="auth-error">{error}</div>}
-
-      {visible.length === 0 ? (
-        <EmptyState>{isLoading ? "Loading users…" : "No users match the current filters."}</EmptyState>
+      {isLoading && visible.length === 0 ? (
+        <LoadingSpinner label="Loading users…" />
+      ) : visible.length === 0 ? (
+        <EmptyState
+          icon={ShieldCheck}
+          title="No matching users"
+          description="No users match the current search or filter criteria."
+        />
       ) : (
-        <div className="table-container">
-          <table className="clan-table">
-            <thead>
-              <tr>
-                <th>User</th>
-                <th>Role</th>
-                {isAdmin && <th>Roll No. / Class</th>}
-                <th>Status</th>
-                {isAdmin && <th>Submissions</th>}
-                <th>Created</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map((u) => {
+        <>
+          <div className="table-container">
+            <table className="clan-table">
+              <thead>
+                <tr>
+                  <th>User</th>
+                  <th>Role</th>
+                  {isAdmin && <th>Roll No. / Class</th>}
+                  <th>Status</th>
+                  {isAdmin && <th>Submissions</th>}
+                  <th>Created</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pagedVisible.map((u) => {
                 const meta = STATUS_META[u.status] || STATUS_META.not_invited;
                 const isSelf = u.id === currentUser.id;
                 const isDeactivated = u.is_active === false || u.status === "deactivated";
@@ -621,6 +722,17 @@ export default function UserManagement({ currentUser }) {
                           )
                         )}
 
+                        {u.role === "student" && (
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={() => setViewHistoryStudentId(u.id)}
+                            title="View student academic history & performance"
+                          >
+                            <BarChart3 size={13} /> History
+                          </button>
+                        )}
+
                         {isAdmin && u.role === "student" && !isDeactivated && (
                           <button
                             type="button"
@@ -670,6 +782,19 @@ export default function UserManagement({ currentUser }) {
                             {isDeactivated ? " Reactivate" : " Deactivate"}
                           </button>
                         )}
+
+                        {isAdmin && !isSelf && u.role === "student" && (
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            style={{ color: "#991b1b", borderColor: "#fca5a5" }}
+                            onClick={() => openDeleteModal(u)}
+                            disabled={busyId === u.id}
+                            title="Permanently delete student account and associated records"
+                          >
+                            <Trash2 size={13} /> Delete
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -678,6 +803,27 @@ export default function UserManagement({ currentUser }) {
             </tbody>
           </table>
         </div>
+        <Pagination
+          page={currentPage}
+          totalPages={totalPages}
+          totalItems={visible.length}
+          pageSize={PAGE_SIZE}
+          onPageChange={setPage}
+        />
+        </>
+      )}
+      </SectionCard>
+
+      {confirmAction && (
+        <ConfirmationModal
+          title={confirmAction.title}
+          description={confirmAction.description}
+          variant={confirmAction.variant}
+          confirmLabel={confirmAction.confirmLabel}
+          loading={Boolean(busyId)}
+          onConfirm={confirmAction.onConfirm}
+          onCancel={() => setConfirmAction(null)}
+        />
       )}
 
       {/* Admin Roll Number & Class Enrollment Modal */}
@@ -726,6 +872,93 @@ export default function UserManagement({ currentUser }) {
                 </button>
                 <button type="submit" className="btn btn-primary" disabled={enrolling}>
                   {enrolling ? "Saving…" : "Save Roll Number"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Permanent Student Deletion Confirmation Modal */}
+      {deleteTarget && (
+        <div className="modal-backdrop" onClick={() => !deletingStudent && setDeleteTarget(null)}>
+          <div className="modal-card" style={{ maxWidth: 500, width: "95%" }} onClick={(e) => e.stopPropagation()}>
+            <div className="section-head" style={{ marginBottom: 12 }}>
+              <h3 style={{ margin: 0, fontSize: 17, color: "#991b1b", display: "flex", alignItems: "center", gap: 8 }}>
+                <AlertTriangle size={18} /> Permanently Delete Student Account
+              </h3>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={() => setDeleteTarget(null)}
+                disabled={deletingStudent}
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <p style={{ fontSize: 13, marginBottom: 10 }}>
+              You are about to <strong>permanently delete</strong> <strong>{deleteTarget.name}</strong> ({deleteTarget.email}).
+              This operation is <strong>irreversible</strong> and removes the student&apos;s submissions, practicals, test records, and course memberships.
+              Shared problems and other students remain unaffected.
+            </p>
+            {deleteLoadingPreview ? (
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)", marginBottom: 12 }}>
+                Inspecting dependent academic records…
+              </div>
+            ) : deletePreview ? (
+              <div
+                style={{
+                  padding: 10,
+                  borderRadius: 8,
+                  background: "#fef2f2",
+                  border: "1px solid #fecaca",
+                  fontSize: 12.5,
+                  marginBottom: 12,
+                }}
+              >
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                  <div>Submissions: <strong>{deletePreview.dependent_counts?.submissions ?? 0}</strong></div>
+                  <div>Practicals: <strong>{deletePreview.dependent_counts?.academic_practical_students ?? 0}</strong></div>
+                  <div>Assignments: <strong>{deletePreview.dependent_counts?.assignment_students ?? 0}</strong></div>
+                  <div>Coding Tests: <strong>{deletePreview.dependent_counts?.coding_test_students ?? 0}</strong></div>
+                  <div>Course Memberships: <strong>{deletePreview.dependent_counts?.course_memberships ?? 0}</strong></div>
+                  <div>Est. Reclaimable: <strong>{deletePreview.estimated_reclaimable_mb ?? 0} MB</strong></div>
+                </div>
+              </div>
+            ) : null}
+            <form onSubmit={handleConfirmPermanentDelete} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div>
+                <label className="form-label" style={{ fontSize: 12.5 }}>
+                  Type <code>{deleteTarget.email}</code> to confirm permanent deletion:
+                </label>
+                <input
+                  className="form-input"
+                  required
+                  placeholder={deleteTarget.email}
+                  value={deleteConfirmEmail}
+                  onChange={(e) => setDeleteConfirmEmail(e.target.value)}
+                />
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => setDeleteTarget(null)}
+                  disabled={deletingStudent}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  style={{ background: "#b91c1c", borderColor: "#b91c1c" }}
+                  disabled={
+                    deletingStudent ||
+                    deleteLoadingPreview ||
+                    deleteConfirmEmail.trim().toLowerCase() !== String(deleteTarget.email || "").toLowerCase()
+                  }
+                >
+                  <Trash2 size={14} /> {deletingStudent ? "Deleting…" : "Permanently Delete"}
                 </button>
               </div>
             </form>

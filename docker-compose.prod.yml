@@ -161,6 +161,7 @@ services:
       GRADER_INTERNAL_TOKEN: ${GRADER_INTERNAL_TOKEN:?Set GRADER_INTERNAL_TOKEN in .env (>=32 random chars, different from SECRET_KEY)}
       TOKEN_TTL_SECONDS: ${TOKEN_TTL_SECONDS:-28800}
       CORS_ORIGINS: ${CORS_ORIGINS:?Set explicit https:// CORS_ORIGINS in .env}
+      ALLOW_PRIVATE_LAN_HTTP: ${ALLOW_PRIVATE_LAN_HTTP:-false}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       APP_PUBLIC_URL: ${APP_PUBLIC_URL:-https://${DOMAIN:-localhost}}
       # Backend is reachable only through the nginx frontend (which overwrites X-Forwarded-For),
@@ -175,6 +176,32 @@ services:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       REPORT_STORAGE_DIR: /var/lib/codeclan/reports
       REPORT_JOB_TTL_SECONDS: ${REPORT_JOB_TTL_SECONDS:-1800}
+      BACKUP_DIR: /backups
+      BACKUP_RETENTION_DAILY: ${BACKUP_RETENTION_DAILY:-7}
+      BACKUP_RETENTION_WEEKLY: ${BACKUP_RETENTION_WEEKLY:-4}
+      BACKUP_RETENTION_MONTHLY: ${BACKUP_RETENTION_MONTHLY:-3}
+      # Strict production safety policy: permanent purge/clan deletion requires Level-3 restore verification
+      REQUIRE_RESTORE_TEST_FOR_PURGE: ${REQUIRE_RESTORE_TEST_FOR_PURGE:-true}
+      # Dedicated least-privilege MySQL restore account (NEVER use MySQL root in production)
+      BACKUP_RESTORE_USER: ${BACKUP_RESTORE_USER:-codeclan_restore_tester}
+      BACKUP_RESTORE_PASSWORD: ${BACKUP_RESTORE_PASSWORD:-}
+      # Daily automatic backup scheduler (Asia/Kolkata)
+      BACKUP_SCHEDULER_ENABLED: ${BACKUP_SCHEDULER_ENABLED:-true}
+      BACKUP_SCHEDULE_TIMEZONE: ${BACKUP_SCHEDULE_TIMEZONE:-Asia/Kolkata}
+      BACKUP_SCHEDULE_HOUR: ${BACKUP_SCHEDULE_HOUR:-2}
+      BACKUP_SCHEDULE_MINUTE: ${BACKUP_SCHEDULE_MINUTE:-0}
+      BACKUP_RESTORE_TEST_INTERVAL_DAYS: ${BACKUP_RESTORE_TEST_INTERVAL_DAYS:-1}
+      # Independent off-server backup target (mounted_path | s3_compatible | rclone_cmd | none)
+      BACKUP_OFFSITE_TYPE: ${BACKUP_OFFSITE_TYPE:-none}
+      BACKUP_OFFSITE_DIR: ${BACKUP_OFFSITE_DIR:-}
+      BACKUP_S3_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
+      BACKUP_S3_REGION: ${BACKUP_S3_REGION:-us-east-1}
+      BACKUP_S3_PREFIX: ${BACKUP_S3_PREFIX:-codeclan-backups}
+      BACKUP_S3_ACCESS_KEY: ${BACKUP_S3_ACCESS_KEY:-}
+      BACKUP_S3_SECRET_KEY: ${BACKUP_S3_SECRET_KEY:-}
+      BACKUP_REMOTE_SYNC_CMD: ${BACKUP_REMOTE_SYNC_CMD:-}
+      BACKUP_REMOTE_VERIFY_CMD: ${BACKUP_REMOTE_VERIFY_CMD:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
       SMTP_HOST: ${SMTP_HOST:-}
@@ -188,6 +215,7 @@ services:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     volumes:
       - report_tmp:/var/lib/codeclan/reports
+      - codeclan_backups:/backups
     networks:
       - frontend_net
       - backend_net
@@ -221,6 +249,7 @@ services:
       SQL_ECHO: "false"
     volumes:
       - report_tmp:/var/lib/codeclan/reports
+      - codeclan_backups:/backups
     networks:
       - backend_net
     read_only: true
@@ -235,6 +264,12 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, redis; redis.Redis.from_url(os.environ['REDIS_URL'], socket_connect_timeout=3).ping()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
     deploy:
       replicas: 2
       resources:
@@ -252,7 +287,7 @@ services:
         VITE_API_BASE_URL: /api
     restart: always
     ports:
-      - "127.0.0.1:${FRONTEND_PORT:-5173}:8080"
+      - "${FRONTEND_BIND_HOST:-127.0.0.1}:${FRONTEND_PORT:-5173}:8080"
     networks:
       - frontend_net
     read_only: true
@@ -308,5 +343,7 @@ volumes:
   mysql_data:
   redis_data:
   report_tmp:
+  codeclan_backups:
+    name: codeclan_backups
   caddy_data:
   caddy_config:

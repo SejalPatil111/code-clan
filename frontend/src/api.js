@@ -451,32 +451,38 @@ export function updateProblem(problemId, payload) {
   return request(`/problems/${problemId}`, { method: "PATCH", body: payload, errorMessage: "Failed to update problem" });
 }
 
-export function deleteProblem(problemId) {
-  return request(`/problems/${problemId}`, { method: "DELETE", errorMessage: "Failed to delete problem" });
+export function deleteProblem(problemId, permanent = false) {
+  return request(`/problems/${problemId}${permanent ? "?permanent=true" : ""}`, { method: "DELETE", errorMessage: "Failed to delete problem" });
 }
 
 export function updateAssignment(assignmentId, payload) {
   return request(`/assignments/${assignmentId}`, { method: "PATCH", body: payload, errorMessage: "Failed to update assignment" });
 }
 
-export function deleteAssignment(assignmentId) {
-  return request(`/assignments/${assignmentId}`, { method: "DELETE", errorMessage: "Failed to delete assignment" });
+export function deleteAssignment(assignmentId, permanent = false) {
+  return request(`/assignments/${assignmentId}${permanent ? "?permanent=true" : ""}`, { method: "DELETE", errorMessage: "Failed to delete assignment" });
 }
 
 export function updateCodingTest(testId, payload) {
   return request(`/coding-tests/${testId}`, { method: "PATCH", body: payload, errorMessage: "Failed to update coding test" });
 }
 
-export function deleteCodingTest(testId) {
-  return request(`/coding-tests/${testId}`, { method: "DELETE", errorMessage: "Failed to delete coding test" });
+export function deleteCodingTest(testId, permanent = false) {
+  return request(`/coding-tests/${testId}${permanent ? "?permanent=true" : ""}`, { method: "DELETE", errorMessage: "Failed to delete coding test" });
 }
 
 export function updatePractical(practicalId, payload) {
   return request(`/practicals/${practicalId}`, { method: "PATCH", body: payload, errorMessage: "Failed to update practical" });
 }
 
-export function deletePractical(practicalId) {
-  return request(`/practicals/${practicalId}`, { method: "DELETE", errorMessage: "Failed to delete practical" });
+export function deletePractical(practicalId, permanent = false) {
+  return request(`/practicals/${practicalId}${permanent ? "?permanent=true" : ""}`, { method: "DELETE", errorMessage: "Failed to delete practical" });
+}
+
+export function fetchContentImpact(entityType, entityId) {
+  return request(`/teacher/content/${entityType}/${entityId}/impact`, {
+    errorMessage: "Failed to load activity impact summary",
+  });
 }
 
 // =========================================================
@@ -519,6 +525,62 @@ export function reactivateUser(userId) {
   return request(`/admin/users/${userId}/reactivate`, {
     method: "POST",
     errorMessage: "Failed to reactivate user",
+  });
+}
+
+export function fetchStudentDeletionPreview(userId) {
+  return request(`/admin/users/${userId}/deletion-preview`, {
+    errorMessage: "Failed to load student deletion preview",
+  });
+}
+
+export function permanentlyDeleteStudent(userId, confirmEmail) {
+  return request(withQuery(`/admin/users/${userId}`, { confirm_email: confirmEmail }), {
+    method: "DELETE",
+    errorMessage: "Failed to permanently delete student",
+  });
+}
+
+// =========================================================
+// ADMIN DATA MANAGEMENT, GRADUATED BATCH PURGE & AUDIT LOGS
+// =========================================================
+
+export function fetchStorageReport() {
+  return request("/admin/data/storage-report", {
+    errorMessage: "Failed to load database storage report",
+  });
+}
+
+export function createVerifiedBackup() {
+  return request("/admin/data/backup", {
+    method: "POST",
+    errorMessage: "Failed to create verified database backup",
+  });
+}
+
+export function fetchGraduatedBatchPreview({ course_id, academic_year, division, batch } = {}) {
+  return request(
+    withQuery("/admin/data/batch-preview", {
+      course_id: course_id || undefined,
+      academic_year: academic_year || undefined,
+      division: division || undefined,
+      batch: batch || undefined,
+    }),
+    { errorMessage: "Failed to preview graduated batch" }
+  );
+}
+
+export function executeGraduatedBatchPurge(payload) {
+  return request("/admin/data/batch-purge", {
+    method: "POST",
+    body: payload,
+    errorMessage: "Failed to execute graduated batch purge",
+  });
+}
+
+export function fetchAuditLogs({ action = "", limit = 100, skip = 0 } = {}) {
+  return request(withQuery("/admin/audit-logs", { action: action || undefined, limit, skip }), {
+    errorMessage: "Failed to load audit logs",
   });
 }
 
@@ -1154,4 +1216,133 @@ export async function downloadReportJobFile(jobId, fallbackFilename = "codeclan_
   a.remove();
   window.URL.revokeObjectURL(url);
   return filename;
+}
+
+
+// =========================================================
+// CLAN-SPECIFIC LEADERBOARDS & 15-DAY XP SEASONS
+// =========================================================
+
+export function fetchLeaderboardClans() {
+  return request("/leaderboard/clans", {
+    errorMessage: "Failed to load clan leaderboards list",
+  });
+}
+
+export function fetchClanLeaderboard(courseId) {
+  return request(`/leaderboard/clans/${courseId}`, {
+    errorMessage: "Failed to load clan leaderboard",
+  });
+}
+
+export function fetchClanSeasonResults(courseId, seasonId) {
+  return request(`/leaderboard/clans/${courseId}/seasons/${seasonId}`, {
+    errorMessage: "Failed to load historical season results",
+  });
+}
+
+export function runSeasonTransitions() {
+  return request("/admin/leaderboard/run-transitions", {
+    method: "POST",
+    errorMessage: "Failed to run season transition check",
+  });
+}
+
+// =========================================================
+// ADMIN CLAN MANAGEMENT & PERMANENT CLAN DELETION
+// =========================================================
+
+export function fetchAdminClans({ search = "", academic_year = "", division = "", status = "" } = {}) {
+  return request(
+    withQuery("/admin/clans", {
+      search: search || undefined,
+      academic_year: academic_year || undefined,
+      division: division || undefined,
+      status: status || undefined,
+    }),
+    { errorMessage: "Failed to load clans" }
+  );
+}
+
+export function fetchClanDeletionPreview(courseId) {
+  return request(`/admin/clans/${courseId}/deletion-preview`, {
+    errorMessage: "Failed to load clan deletion impact preview",
+  });
+}
+
+export function archiveAdminClan(courseId) {
+  return request(`/admin/clans/${courseId}/archive`, {
+    method: "POST",
+    errorMessage: "Failed to archive clan",
+  });
+}
+
+export async function exportClanAcademicReport(courseId, format = "xlsx") {
+  const headers = {};
+  const csrf = readCookie(CSRF_COOKIE_NAME);
+  if (csrf) headers["X-CSRF-Token"] = csrf;
+  const res = await fetch(`${API_BASE}/admin/clans/${courseId}/export-report?format=${encodeURIComponent(format)}`, {
+    method: "POST",
+    headers,
+    credentials: "same-origin",
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    if (res.status === 401 && unauthorizedHandler) unauthorizedHandler();
+    throw new Error(errorData.detail || "Failed to export clan academic report");
+  }
+  const exportRef = res.headers.get("X-Report-Export-Ref") || `CLAN-${courseId}-EXPORT-${Date.now()}.${format}`;
+  const blob = await res.blob();
+  const disp = res.headers.get("Content-Disposition") || "";
+  const match = disp.match(/filename="?([^"]+)"?/i);
+  const filename = match ? match[1] : `clan_${courseId}_report.${format}`;
+  const url = window.URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.URL.revokeObjectURL(url);
+  return { exportRef, filename };
+}
+
+export function executePermanentClanDeletion(courseId, payload) {
+  return request(`/admin/clans/${courseId}/delete`, {
+    method: "POST",
+    body: payload,
+    errorMessage: "Failed to permanently delete clan",
+  });
+}
+
+
+// =========================================================
+// PERSISTENT BACKUP MANAGEMENT & 3-LEVEL VERIFICATION
+// =========================================================
+
+export function fetchBackups() {
+  return request("/admin/data/backups", {
+    errorMessage: "Failed to load database backups",
+  });
+}
+
+export function verifyBackupById(backupId) {
+  return request(`/admin/data/backups/${encodeURIComponent(backupId)}/verify`, {
+    method: "POST",
+    errorMessage: "Failed to verify backup integrity",
+  });
+}
+
+export function testRestoreBackup(backupId) {
+  return request(`/admin/data/backups/${encodeURIComponent(backupId)}/test-restore`, {
+    method: "POST",
+    errorMessage: "Isolated restoration test failed",
+  });
+}
+
+export function runBackupRetention(dryRun = true) {
+  return request(withQuery("/admin/data/backups/retention", { dry_run: dryRun ? "true" : "false" }), {
+    method: "POST",
+    errorMessage: "Failed to run backup retention check",
+  });
 }

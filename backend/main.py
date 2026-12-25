@@ -206,8 +206,18 @@ from app.services.penalties import (
     upsert_policy as _upsert_penalty_policy,
 )
 from app.models import StudentPenalty
+from app.routers import clan_management as _clan_mgmt_router
+from app.routers import data_management as _data_mgmt_router
+from app.routers import integrations as _integrations_router
+from app.routers import leaderboard_seasons as _leaderboard_seasons_router
+from app.services.backup_scheduler import start_backup_scheduler, stop_backup_scheduler
+from app.services.leaderboard_seasons import start_season_scheduler, stop_season_scheduler
 
 app.include_router(_admin_users_router.router)
+app.include_router(_data_mgmt_router.router)
+app.include_router(_integrations_router.router)
+app.include_router(_clan_mgmt_router.router)
+app.include_router(_leaderboard_seasons_router.router)
 app.include_router(_teacher_crud_router.router)
 app.include_router(_ai_mentor_router.router)
 app.include_router(_proctoring_router.router)
@@ -215,6 +225,27 @@ app.include_router(_penalties_router.router)
 app.include_router(_courses_router.router)
 app.include_router(_reports_router.router)
 app.include_router(_analytics_router.router)
+
+
+@app.on_event("startup")
+def _start_background_schedulers():
+    from app.mailer import get_smtp_health
+    from app.services.gemini_mentor import get_gemini_health
+    smtp_h = get_smtp_health()
+    gemini_h = get_gemini_health()
+    print(
+        f"[startup] integrations: smtp_configured={smtp_h['configured']} "
+        f"(host={smtp_h['host'] or 'none'}), gemini_configured={gemini_h['configured']} "
+        f"(model={gemini_h['model']})"
+    )
+    start_season_scheduler()
+    start_backup_scheduler()
+
+
+@app.on_event("shutdown")
+def _stop_background_schedulers():
+    stop_season_scheduler()
+    stop_backup_scheduler()
 
 # Rate limiting state for /submissions/run-samples (per user_id, sliding 60s window; Redis-backed if configured)
 SAMPLE_RUN_RATE_LIMIT = int(os.getenv("SAMPLE_RUN_RATE_LIMIT_PER_MIN", "15"))

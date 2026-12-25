@@ -7,13 +7,12 @@ import {
   KeyRound,
   PlusCircle,
   RefreshCw,
-  Search,
   Users,
   X,
 } from "lucide-react";
 import { createCourse, fetchCourses, joinCourseByCode, previewCourseCreationStudents } from "../api";
 import CourseDetail from "./CourseDetail";
-import { EmptyState } from "./ui";
+import { EmptyState, ErrorState, FilterDropdown, LoadingSpinner, PageHeader, SearchBar, SuccessNotification } from "./ui";
 import "./dashboard.css";
 
 const ACADEMIC_YEARS = ["First Year", "Second Year", "Third Year", "Fourth Year", "Custom"];
@@ -181,48 +180,49 @@ export default function CoursesHub({ currentUser, onNavigate }) {
 
   return (
     <div className="dash">
-      {/* Header Bar */}
-      <div className="card">
-        <div className="section-head" style={{ flexWrap: "wrap", gap: 12 }}>
-          <div>
-            <h2 style={{ fontSize: 20, margin: 0, display: "flex", alignItems: "center", gap: 8 }}>
-              <GraduationCap size={22} color="#4f46e5" />
-              {isTeacher ? "My Courses / My Clans" : "My Enrolled Courses"}
-            </h2>
-            <p style={{ color: "var(--text-muted)", fontSize: 13, margin: "4px 0 0" }}>
-              {isTeacher
-                ? "Create and manage department classes, student enrollments, course activities, leaderboards, analytics, and reports."
-                : "Access your enrolled classes, course-specific assignments, tests, analytics, and leaderboards."}
-            </p>
-          </div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-            <div style={{ position: "relative" }}>
-              <Search size={14} style={{ position: "absolute", left: 10, top: 11, color: "var(--text-muted)" }} />
-              <input
-                className="form-input"
-                style={{ paddingLeft: 30, width: 200 }}
-                placeholder="Search courses…"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-            </div>
-            {isTeacher && (
-              <select className="form-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-                <option value="active">Active</option>
-                <option value="archived">Archived</option>
-                <option value="all">All</option>
-              </select>
-            )}
+      <PageHeader
+        title={isTeacher ? "My Courses / My Clans" : "My Enrolled Courses"}
+        description={
+          isTeacher
+            ? "Create and manage department classes, student enrollments, course activities, leaderboards, analytics, and reports."
+            : "Access your enrolled classes, course-specific assignments, tests, analytics, and leaderboards."
+        }
+        icon={GraduationCap}
+        actions={
+          <>
             <button className="btn btn-outline btn-sm" onClick={reload} disabled={loading}>
-              <RefreshCw size={13} /> Refresh
+              <RefreshCw size={13} className={loading ? "spin-icon" : ""} /> Refresh
             </button>
             {isTeacher && (
               <button className="btn btn-primary btn-sm" onClick={() => setShowCreate(true)}>
                 <PlusCircle size={14} /> Create Course
               </button>
             )}
-          </div>
-        </div>
+          </>
+        }
+      />
+
+      <div className="filter-bar">
+        <SearchBar
+          value={search}
+          onChange={setSearch}
+          placeholder="Search courses…"
+          ariaLabel="Search courses"
+          width={240}
+        />
+        {isTeacher && (
+          <FilterDropdown
+            label="Status"
+            value={statusFilter}
+            onChange={setStatusFilter}
+            placeholder={null}
+            options={[
+              { value: "active", label: "Active" },
+              { value: "archived", label: "Archived" },
+              { value: "all", label: "All" },
+            ]}
+          />
+        )}
 
         {/* Student Join by Code */}
         {!isTeacher && (
@@ -233,50 +233,50 @@ export default function CoursesHub({ currentUser, onNavigate }) {
               gap: 8,
               alignItems: "center",
               flexWrap: "wrap",
-              marginTop: 14,
-              paddingTop: 12,
-              borderTop: "1px solid var(--border)",
+              marginLeft: "auto",
             }}
           >
             <KeyRound size={15} color="#4f46e5" />
-            <span style={{ fontSize: 13, fontWeight: 600 }}>Have a course enrollment code?</span>
+            <span style={{ fontSize: 13, fontWeight: 600 }}>Enrollment code:</span>
             <input
               className="form-input"
-              style={{ width: 180, textTransform: "uppercase" }}
+              style={{ width: 170, textTransform: "uppercase" }}
               placeholder="e.g. ABCD-1234"
+              aria-label="Course enrollment code"
               value={joinCode}
               onChange={(e) => setJoinCode(e.target.value)}
             />
             <button type="submit" className="btn btn-primary btn-sm" disabled={joining}>
               {joining ? "Joining…" : "Join Course"}
             </button>
-            {joinMsg && (
-              <span
-                style={{
-                  fontSize: 12,
-                  fontWeight: 600,
-                  color: joinMsg.type === "error" ? "#dc2626" : "#059669",
-                }}
-              >
-                {joinMsg.text}
-              </span>
-            )}
           </form>
         )}
       </div>
 
-      {error && <div className="auth-error">{error}</div>}
+      {joinMsg?.type === "success" && (
+        <SuccessNotification message={joinMsg.text} onDismiss={() => setJoinMsg(null)} />
+      )}
+      {joinMsg?.type === "error" && (
+        <ErrorState message={joinMsg.text} onDismiss={() => setJoinMsg(null)} />
+      )}
+      <ErrorState message={error} onRetry={reload} />
 
       {/* Course Cards Grid */}
-      {courses.length === 0 ? (
+      {loading && courses.length === 0 ? (
         <div className="card">
-          <EmptyState>
-            {loading
-              ? "Loading courses…"
-              : isTeacher
-              ? "No courses yet. Click 'Create Course' to set up your first class (e.g. Third Year AI & DS)."
-              : "You are not enrolled in any active courses yet. Enter an enrollment code above or ask your teacher."}
-          </EmptyState>
+          <LoadingSpinner label="Loading courses…" />
+        </div>
+      ) : courses.length === 0 ? (
+        <div className="card">
+          <EmptyState
+            icon={GraduationCap}
+            title={isTeacher ? "No courses found" : "No enrolled courses yet"}
+            description={
+              isTeacher
+                ? "Click 'Create Course' to set up your first class (e.g. Third Year AI & DS)."
+                : "You are not enrolled in any active courses yet. Enter an enrollment code above or ask your teacher."
+            }
+          />
         </div>
       ) : (
         <div

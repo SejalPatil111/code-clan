@@ -3,7 +3,6 @@ import {
   LayoutDashboard,
   FileCode2,
   BookOpen,
-  Trophy,
   History,
   GraduationCap,
   Sparkles,
@@ -15,7 +14,6 @@ import {
   PlusCircle,
   AlertCircle,
   Award,
-  Zap,
   Users,
   CheckSquare,
   Square,
@@ -30,6 +28,8 @@ import {
   Pencil,
   Trash2,
   BarChart3,
+  Database,
+  Building2,
 } from "lucide-react";
 
 import {
@@ -37,7 +37,6 @@ import {
   fetchProblems,
   fetchProblemById,
   createProblem,
-  deleteProblem,
   fetchSubmissions,
   fetchGroupedSubmissionsByStudent,
   fetchGroupedSubmissionsByProblem,
@@ -46,17 +45,14 @@ import {
   runSampleCases,
   fetchAssignments,
   createAssignment,
-  deleteAssignment,
   fetchPracticals,
   createPractical,
-  deletePractical,
   bulkAssignPracticals,
   startPractical,
   submitPractical,
   evaluateStudentPractical,
   fetchCodingTests,
   createCodingTest,
-  deleteCodingTest,
   completeCodingTest,
   fetchLeaderboard,
   fetchExecutionSecurityStatus,
@@ -68,6 +64,7 @@ import TeacherDashboard from "./components/TeacherDashboard";
 import StudentDashboard from "./components/StudentDashboard";
 import AccountSecurityModal from "./components/AccountSecurityModal";
 import ActivityEditModal from "./components/ActivityEditModal";
+import ActivityDeleteModal from "./components/ActivityDeleteModal";
 import ProctoringSummaryModal from "./components/ProctoringSummaryModal";
 import PenaltySettingsPanel from "./components/PenaltySettingsPanel";
 import ProblemSearchSelector from "./components/ProblemSearchSelector";
@@ -82,6 +79,9 @@ const CodingWorkspace = lazy(() => import("./components/CodingWorkspace"));
 const StudentAnalytics = lazy(() => import("./components/StudentAnalytics"));
 const ClassAnalytics = lazy(() => import("./components/ClassAnalytics"));
 const CoursesHub = lazy(() => import("./components/CoursesHub"));
+const DataManagementPanel = lazy(() => import("./components/DataManagementPanel"));
+const ClanLeaderboardPanel = lazy(() => import("./components/ClanLeaderboardPanel"));
+const ClanManagementPanel = lazy(() => import("./components/ClanManagementPanel"));
 import {
   getCleanStarterTemplate,
   getDefaultFileNameForLang,
@@ -91,7 +91,8 @@ import {
   saveCodeDraft,
   clearSavedDraft,
 } from "./components/starterTemplates";
-import { StatusBadge, AssignmentStatusBadge } from "./components/ui";
+import { StatusBadge, AssignmentStatusBadge, LoadingSpinner } from "./components/ui";
+import { getUserInitial, getWelcomeDisplayName } from "./components/format";
 import "./App.css";
 import "./components/dashboard.css";
 
@@ -132,18 +133,20 @@ const TEACHER_NAV = [
 ];
 
 const PAGE_TITLES = {
-  dashboard: { student: "My Learning Dashboard", teacher: "Teacher Dashboard" },
-  courses: { student: "My Courses / My Clans", teacher: "My Courses / Class Management" },
+  dashboard: { student: "My Learning Dashboard", teacher: "Teacher Dashboard", admin: "Admin Dashboard" },
+  courses: { student: "My Courses / My Clans", teacher: "My Courses / Class Management", admin: "Course & Class Management" },
   analytics: "My Performance Analytics",
   class_analytics: "Class Performance Analytics",
   practice: "Coding Practice & Workspace",
   assignments: "My Coursework & Assignments",
   coding_tests: "Coding Tests",
-  leaderboard: "Department Leaderboard",
-  submissions: { student: "My Submission History", teacher: "Class Submission Records" },
-  ai_mentor: { student: "AI Mentor & Tutor Assistance", teacher: "AI Teaching Assistant" },
+  leaderboard: "Clan Leaderboards (15-Day Seasons)",
+  submissions: { student: "My Submission History", teacher: "Class Submission Records", admin: "Class Submission Records" },
+  ai_mentor: { student: "AI Mentor & Tutor Assistance", teacher: "AI Teaching Assistant", admin: "AI Teaching Assistant" },
   students: "Student Roster & Progress",
-  users: "Users & Invites",
+  users: { teacher: "Users & Invites", admin: "Admin User Management" },
+  clan_management: "Admin Clan Management",
+  data_management: "Data Management & Batch Purge",
   teacher_workspace: {
     create_problem: "Question Bank: Create Problem",
     create_assignment: "Create & Assign Coursework",
@@ -160,7 +163,18 @@ function visibleNavItems(items) {
 export default function App({ currentUser, onLogout, onSessionUpdate }) {
   const userRole = currentUser.role;
   const isTeacher = userRole === "teacher" || userRole === "admin";
-  const navItems = visibleNavItems(isTeacher ? TEACHER_NAV : STUDENT_NAV);
+  const teacherNav =
+    userRole === "admin"
+      ? [
+          ...TEACHER_NAV.map((item) =>
+            item.tab === "dashboard" ? { ...item, label: "Admin Dashboard" } : item
+          ),
+          { section: "Administration" },
+          { tab: "clan_management", label: "Clan Management", icon: Building2 },
+          { tab: "data_management", label: "Data & Batch Purge", icon: Database },
+        ]
+      : TEACHER_NAV;
+  const navItems = visibleNavItems(isTeacher ? teacherNav : STUDENT_NAV);
 
   const [activeTab, setActiveTab] = useState("dashboard");
   const [showAccountSecurity, setShowAccountSecurity] = useState(false);
@@ -263,7 +277,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
 
   // Coding Tests & Leaderboard state
   const [codingTests, setCodingTests] = useState([]);
-  const [leaderboard, setLeaderboard] = useState([]);
+  const [, setLeaderboard] = useState([]);
   const [completingTestId, setCompletingTestId] = useState(null);
   const [testActionMsg, setTestActionMsg] = useState(null);
 
@@ -367,6 +381,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
   const [isTestEvaluating, setIsTestEvaluating] = useState(false);
   const [tabSwitchAlert, setTabSwitchAlert] = useState(false);
   const [editingActivity, setEditingActivity] = useState(null); // { kind, item }
+  const [deletingActivity, setDeletingActivity] = useState(null); // { kind, item }
   const [proctoringModal, setProctoringModal] = useState(null); // { testId, testTitle }
   const [manageFeedback, setManageFeedback] = useState(null); // { type: 'success'|'error', text }
   const [securityStatus, setSecurityStatus] = useState(null);
@@ -1760,7 +1775,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
       ? titleEntry[teacherTab]
       : typeof titleEntry === "string"
       ? titleEntry
-      : titleEntry?.[roleKey] || "";
+      : titleEntry?.[userRole] || titleEntry?.[roleKey] || "";
 
   const userName = (id) => usersList.find((u) => u.id === id)?.name || `User #${id}`;
 
@@ -1801,12 +1816,12 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
 
         <div className="sidebar-footer">
           <div className="user-badge">
-            <div className="user-avatar">{currentUser.name.charAt(0).toUpperCase()}</div>
+            <div className="user-avatar">{getUserInitial(currentUser)}</div>
             <div className="user-info">
-              <span className="user-name">{currentUser.name}</span>
+              <span className="user-name">{currentUser?.name?.trim() || getWelcomeDisplayName(currentUser, userRole)}</span>
               <span className="user-role-tag">{userRole}</span>
             </div>
-            <button className="logout-btn" onClick={onLogout} title="Log out">
+            <button className="logout-btn" onClick={onLogout} title="Log out" aria-label="Log out">
               <LogOut size={18} />
             </button>
           </div>
@@ -1819,9 +1834,9 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
           <div className="page-title">{pageTitle}</div>
 
           <div className="top-actions">
-            <span className={`role-pill ${roleKey}`}>
-              {isTeacher ? <GraduationCap size={14} /> : <BookOpen size={14} />}
-              {isTeacher ? "Teacher Workspace" : "Student Workspace"}
+            <span className={`role-pill ${userRole === "admin" ? "admin" : roleKey}`}>
+              {userRole === "admin" ? <Shield size={14} /> : isTeacher ? <GraduationCap size={14} /> : <BookOpen size={14} />}
+              {userRole === "admin" ? "Admin Workspace" : isTeacher ? "Teacher Workspace" : "Student Workspace"}
             </span>
             <span style={{ fontSize: 13, color: "var(--text-muted)" }}>{currentUser.email}</span>
             <button
@@ -1848,7 +1863,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
         )}
 
         <main className="content-area">
-          <Suspense fallback={<div className="card" style={{ padding: 24, textAlign: "center", color: "var(--text-muted)" }}>Loading view…</div>}>
+          <Suspense fallback={<div className="card"><LoadingSpinner label="Loading view…" /></div>}>
           {networkError && (
             <div
               style={{
@@ -3175,207 +3190,11 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
           )}
 
           {/* ========================================================= */}
-          {/* 4b. DEPARTMENT LEADERBOARD (Separate Page) */}
+          {/* 4b. CLAN-SPECIFIC 15-DAY SEASONAL LEADERBOARD */}
           {/* ========================================================= */}
-              {activeTab === "leaderboard" && (
-                <div className="card">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
-                    <div>
-                      <h3 style={{ fontSize: 18, fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
-                        <Trophy size={22} color="#f59e0b" /> Department Coding XP Leaderboard
-                      </h3>
-                      <p style={{ color: "var(--text-muted)", fontSize: 13 }}>
-                        Ranked dynamically by total XP score (<strong>10 XP per completed test</strong>). Top performers receive maximum ranking.
-                      </p>
-                    </div>
-                    <button className="btn btn-outline" onClick={loadLeaderboardData}>
-                      Refresh Rankings
-                    </button>
-                  </div>
-
-                  {/* Top 3 Podium Cards */}
-                  {leaderboard.length >= 3 && (
-                    <div
-                      style={{
-                        display: "grid",
-                        gridTemplateColumns: "1fr 1fr 1fr",
-                        gap: 16,
-                        marginBottom: 24,
-                      }}
-                    >
-                      {/* Rank 2 (Silver) */}
-                      <div
-                        style={{
-                          backgroundColor: "#f8fafc",
-                          border: "1px solid #cbd5e1",
-                          borderRadius: 12,
-                          padding: 16,
-                          textAlign: "center",
-                          display: "flex",
-                          flexDirection: "column",
-                          alignItems: "center",
-                        }}
-                      >
-                        <div style={{ fontSize: 24, marginBottom: 4 }}>🥈</div>
-                        <div style={{ fontSize: 12, fontWeight: 700, color: "#64748b" }}>RANK #2</div>
-                        <div style={{ fontSize: 16, fontWeight: 700, color: "var(--text-main)", marginTop: 4 }}>
-                          {leaderboard[1].name}
-                        </div>
-                        <div style={{ fontSize: 18, fontWeight: 800, color: "#2563eb", marginTop: 4 }}>
-                          {leaderboard[1].xp} XP
-                        </div>
-                        <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                          {leaderboard[1].tests_completed} tests completed
-                        </div>
-                      </div>
-
-                      {/* Rank 1 (Gold) */}
-                      <div
-                        style={{
-                          backgroundColor: "#fefce8",
-                          border: "2px solid #facc15",
-                          borderRadius: 12,
-                          padding: 16,
-                          textAlign: "center",
-                          display: "flex",
-                          flexDirection: "column",
-                          alignItems: "center",
-                          boxShadow: "var(--shadow-md)",
-                        }}
-                      >
-                        <div style={{ fontSize: 30, marginBottom: 2 }}>👑 🥇</div>
-                        <div style={{ fontSize: 12, fontWeight: 800, color: "#ca8a04" }}>RANK #1 (CHAMPION)</div>
-                        <div style={{ fontSize: 17, fontWeight: 800, color: "var(--text-main)", marginTop: 4 }}>
-                          {leaderboard[0].name}
-                        </div>
-                        <div style={{ fontSize: 22, fontWeight: 900, color: "#d97706", marginTop: 4 }}>
-                          {leaderboard[0].xp} XP
-                        </div>
-                        <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                          {leaderboard[0].tests_completed} tests completed
-                        </div>
-                      </div>
-
-                      {/* Rank 3 (Bronze) */}
-                      <div
-                        style={{
-                          backgroundColor: "#f8fafc",
-                          border: "1px solid #fed7aa",
-                          borderRadius: 12,
-                          padding: 16,
-                          textAlign: "center",
-                          display: "flex",
-                          flexDirection: "column",
-                          alignItems: "center",
-                        }}
-                      >
-                        <div style={{ fontSize: 24, marginBottom: 4 }}>🥉</div>
-                        <div style={{ fontSize: 12, fontWeight: 700, color: "#c2410c" }}>RANK #3</div>
-                        <div style={{ fontSize: 16, fontWeight: 700, color: "var(--text-main)", marginTop: 4 }}>
-                          {leaderboard[2].name}
-                        </div>
-                        <div style={{ fontSize: 18, fontWeight: 800, color: "#2563eb", marginTop: 4 }}>
-                          {leaderboard[2].xp} XP
-                        </div>
-                        <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                          {leaderboard[2].tests_completed} tests completed
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Leaderboard Table */}
-                  <div className="table-container">
-                    <table className="clan-table">
-                      <thead>
-                        <tr>
-                          <th style={{ width: 80 }}>Rank</th>
-                          <th>Student Name</th>
-                          <th>Email Address</th>
-                          <th>Coding Tests Finished</th>
-                          <th>Total XP Earned</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {leaderboard.map((entry) => {
-                          const isCurrentUser =
-                            entry.user_id === currentUser.id;
-                          return (
-                            <tr
-                              key={entry.user_id}
-                              style={{
-                                backgroundColor: isCurrentUser ? "#eff6ff" : "transparent",
-                                fontWeight: isCurrentUser ? 600 : "normal",
-                              }}
-                            >
-                              <td>
-                                <span
-                                  style={{
-                                    display: "inline-flex",
-                                    alignItems: "center",
-                                    justifyContent: "center",
-                                    width: 28,
-                                    height: 28,
-                                    borderRadius: "50%",
-                                    fontWeight: 700,
-                                    fontSize: 13,
-                                    backgroundColor:
-                                      entry.rank === 1
-                                        ? "#fef08a"
-                                        : entry.rank === 2
-                                        ? "#e2e8f0"
-                                        : entry.rank === 3
-                                        ? "#ffedd5"
-                                        : "transparent",
-                                    color:
-                                      entry.rank === 1
-                                        ? "#854d0e"
-                                        : entry.rank === 2
-                                        ? "#334155"
-                                        : entry.rank === 3
-                                        ? "#9a3412"
-                                        : "var(--text-muted)",
-                                  }}
-                                >
-                                  #{entry.rank}
-                                </span>
-                              </td>
-                              <td>
-                                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                                  <span style={{ fontWeight: 600, color: "var(--text-main)" }}>
-                                    {entry.name}
-                                  </span>
-                                  {isCurrentUser && (
-                                    <span className="badge badge-easy" style={{ fontSize: 10, padding: "1px 6px" }}>
-                                      You
-                                    </span>
-                                  )}
-                                </div>
-                              </td>
-                              <td style={{ color: "var(--text-muted)" }}>{entry.email || "—"}</td>
-                              <td>{entry.tests_completed} tests</td>
-                              <td>
-                                <span
-                                  style={{
-                                    fontSize: 14,
-                                    fontWeight: 800,
-                                    color: entry.rank === 1 ? "#d97706" : "var(--primary)",
-                                    display: "inline-flex",
-                                    alignItems: "center",
-                                    gap: 4,
-                                  }}
-                                >
-                                  <Zap size={14} /> {entry.xp} XP
-                                </span>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
+          {activeTab === "leaderboard" && (
+            <ClanLeaderboardPanel currentUser={currentUser} />
+          )}
 
           {/* ========================================================= */}
           {/* 6. SUBMISSIONS HISTORY & CODE / EVALUATION REVIEW */}
@@ -4189,6 +4008,14 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
           {isTeacher && activeTab === "students" && <StudentRoster />}
 
           {isTeacher && activeTab === "users" && <UserManagement currentUser={currentUser} />}
+
+          {userRole === "admin" && activeTab === "clan_management" && (
+            <ClanManagementPanel currentUser={currentUser} onNavigate={navigate} />
+          )}
+
+          {userRole === "admin" && activeTab === "data_management" && (
+            <DataManagementPanel currentUser={currentUser} />
+          )}
 
           {isTeacher && activeTab === "teacher_workspace" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
@@ -6252,18 +6079,9 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                                             type="button"
                                             className="btn btn-outline btn-sm"
                                             style={{ color: "#b91c1c" }}
-                                            onClick={async () => {
-                                              if (!window.confirm(`Delete coding test "${t.title}"? Existing student attempts and scores will be preserved.`)) return;
-                                              try {
-                                                const res = await deleteCodingTest(t.id);
-                                                setManageFeedback({ type: "success", text: res.message || "Coding test deleted." });
-                                                await loadCodingTests();
-                                              } catch (err) {
-                                                setManageFeedback({ type: "error", text: err.message });
-                                              }
-                                            }}
+                                            onClick={() => setDeletingActivity({ kind: "coding_test", item: t })}
                                           >
-                                            <Trash2 size={12} /> Delete
+                                            <Trash2 size={12} /> Archive / Delete
                                           </button>
                                         </div>
                                       </td>
@@ -6326,18 +6144,9 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                                             type="button"
                                             className="btn btn-outline btn-sm"
                                             style={{ color: "#b91c1c" }}
-                                            onClick={async () => {
-                                              if (!window.confirm(`Delete assignment "${a.title}"? Existing student submissions will be preserved.`)) return;
-                                              try {
-                                                const res = await deleteAssignment(a.id);
-                                                setManageFeedback({ type: "success", text: res.message || "Assignment deleted." });
-                                                await loadAssignments();
-                                              } catch (err) {
-                                                setManageFeedback({ type: "error", text: err.message });
-                                              }
-                                            }}
+                                            onClick={() => setDeletingActivity({ kind: "assignment", item: a })}
                                           >
-                                            <Trash2 size={12} /> Delete
+                                            <Trash2 size={12} /> Archive / Delete
                                           </button>
                                         </div>
                                       </td>
@@ -6425,18 +6234,9 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                                             type="button"
                                             className="btn btn-outline btn-sm"
                                             style={{ color: "#b91c1c" }}
-                                            onClick={async () => {
-                                              if (!window.confirm(`Delete Practical ${pr.practical_number}: "${pr.title}"? Existing student grades and records will be preserved.`)) return;
-                                              try {
-                                                const res = await deletePractical(pr.id);
-                                                setManageFeedback({ type: "success", text: res.message || "Practical deleted." });
-                                                await loadPracticals();
-                                              } catch (err) {
-                                                setManageFeedback({ type: "error", text: err.message });
-                                              }
-                                            }}
+                                            onClick={() => setDeletingActivity({ kind: "practical", item: pr })}
                                           >
-                                            <Trash2 size={12} /> Delete
+                                            <Trash2 size={12} /> Archive / Delete
                                           </button>
                                         </div>
                                       </td>
@@ -6496,18 +6296,9 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                                             type="button"
                                             className="btn btn-outline btn-sm"
                                             style={{ color: "#b91c1c" }}
-                                            onClick={async () => {
-                                              if (!window.confirm(`Delete problem "${p.title}" from the active question bank? Existing student submissions will be preserved.`)) return;
-                                              try {
-                                                const res = await deleteProblem(p.id);
-                                                setManageFeedback({ type: "success", text: res.message || "Problem deleted." });
-                                                await loadProblems();
-                                              } catch (err) {
-                                                setManageFeedback({ type: "error", text: err.message });
-                                              }
-                                            }}
+                                            onClick={() => setDeletingActivity({ kind: "problem", item: p })}
                                           >
-                                            <Trash2 size={12} /> Delete
+                                            <Trash2 size={12} /> Archive / Delete
                                           </button>
                                         </div>
                                       </td>
@@ -6538,6 +6329,21 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                 if (editingActivity.kind === "assignment") await loadAssignments();
                 if (editingActivity.kind === "coding_test") await loadCodingTests();
                 if (editingActivity.kind === "practical") await loadPracticals();
+              }}
+            />
+          )}
+
+          {deletingActivity && (
+            <ActivityDeleteModal
+              kind={deletingActivity.kind}
+              item={deletingActivity.item}
+              onClose={() => setDeletingActivity(null)}
+              onDeleted={async (msg) => {
+                setManageFeedback({ type: "success", text: msg });
+                if (deletingActivity.kind === "problem") await loadProblems();
+                if (deletingActivity.kind === "assignment") await loadAssignments();
+                if (deletingActivity.kind === "coding_test") await loadCodingTests();
+                if (deletingActivity.kind === "practical") await loadPracticals();
               }}
             />
           )}

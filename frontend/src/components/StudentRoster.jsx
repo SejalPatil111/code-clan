@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Search, RefreshCw, Zap, BarChart3, Download, Edit3, Save, X, Users, ChevronLeft, ChevronRight } from "lucide-react";
+import { RefreshCw, Zap, BarChart3, Download, Edit3, Save, X, Users } from "lucide-react";
 import { bulkUpdateRollNumbers, fetchCourses, fetchStudentRoster, updateStudentRollNumber } from "../api";
 import ExportReportsModal from "./ExportReportsModal";
 import StudentAnalytics from "./StudentAnalytics";
-import { EmptyState } from "./ui";
+import { EmptyState, ErrorState, LoadingSpinner, PageHeader, Pagination, SearchBar, SectionCard, SuccessNotification } from "./ui";
 import { formatDate } from "./format";
 import "./dashboard.css";
 
@@ -227,49 +227,48 @@ export default function StudentRoster() {
   const inactiveCount = students.filter((s) => !s.last_active).length;
 
   return (
-    <div className="card">
-      <div className="section-head" style={{ flexWrap: "wrap", gap: 10 }}>
-        <div>
-          <h3 style={{ fontSize: 18 }}>Manage Students &amp; Roll Numbers ({visible.length})</h3>
-          <p style={{ color: "var(--text-muted)", fontSize: 13 }}>
-            Manage official batch-specific roll numbers, filter by class/division/year, and inspect individual academic profiles.
-            {inactiveCount > 0 && ` ${inactiveCount} student${inactiveCount > 1 ? "s have" : " has"} not submitted yet.`}
-          </p>
-        </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          {courses.length > 0 && (
-            <button className="btn btn-outline" onClick={openBulkModal}>
-              <Users size={14} /> Bulk Assign Roll Nos.
+    <div className="dash">
+      <PageHeader
+        title={`Manage Students & Roll Numbers (${visible.length})`}
+        description={`Manage official batch-specific roll numbers, filter by class/division/year, and inspect individual academic profiles.${
+          inactiveCount > 0 ? ` ${inactiveCount} student${inactiveCount > 1 ? "s have" : " has"} not submitted yet.` : ""
+        }`}
+        icon={Users}
+        actions={
+          <>
+            {courses.length > 0 && (
+              <button className="btn btn-outline" onClick={openBulkModal}>
+                <Users size={14} /> Bulk Assign Roll Nos.
+              </button>
+            )}
+            <button className="btn btn-outline" onClick={load} disabled={isLoading}>
+              <RefreshCw size={14} className={isLoading ? "spin-icon" : ""} /> Refresh
             </button>
-          )}
-          <button className="btn btn-outline" onClick={load} disabled={isLoading}>
-            <RefreshCw size={14} /> Refresh
-          </button>
-          <button className="btn btn-primary" onClick={() => setShowExport(true)}>
-            <Download size={14} /> Export Reports
-          </button>
-        </div>
-      </div>
+            <button className="btn btn-primary" onClick={() => setShowExport(true)}>
+              <Download size={14} /> Export Reports
+            </button>
+          </>
+        }
+      />
 
       {/* Filters Row */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8, marginBottom: 14 }}>
-        <div style={{ position: "relative" }}>
-          <Search size={14} style={{ position: "absolute", left: 10, top: 11, color: "var(--text-muted)" }} />
-          <input
-            className="form-input"
-            style={{ paddingLeft: 30 }}
-            placeholder="Name, email, ID, roll no."
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </div>
+      <div className="filter-bar">
+        <SearchBar
+          value={query}
+          onChange={setQuery}
+          placeholder="Name, email, ID, roll no."
+          ariaLabel="Search students"
+          width={220}
+        />
         <input
           className="form-input"
+          style={{ width: 150 }}
           placeholder="Filter by Roll No."
+          aria-label="Filter by roll number"
           value={rollFilter}
           onChange={(e) => setRollFilter(e.target.value)}
         />
-        <select className="form-select" value={courseFilter} onChange={(e) => setCourseFilter(e.target.value)}>
+        <select className="form-select" aria-label="Filter by course" value={courseFilter} onChange={(e) => setCourseFilter(e.target.value)}>
           <option value="">All Classes / Courses</option>
           {courses.map((c) => (
             <option key={c.id} value={c.id}>
@@ -277,34 +276,37 @@ export default function StudentRoster() {
             </option>
           ))}
         </select>
-        <select className="form-select" value={yearFilter} onChange={(e) => setYearFilter(e.target.value)}>
+        <select className="form-select" aria-label="Filter by academic year" value={yearFilter} onChange={(e) => setYearFilter(e.target.value)}>
           <option value="">All Academic Years</option>
           {uniqueYears.map((y) => (
             <option key={y} value={y}>{y}</option>
           ))}
         </select>
-        <select className="form-select" value={divisionFilter} onChange={(e) => setDivisionFilter(e.target.value)}>
+        <select className="form-select" aria-label="Filter by division" value={divisionFilter} onChange={(e) => setDivisionFilter(e.target.value)}>
           <option value="">All Divisions</option>
           {uniqueDivisions.map((d) => (
             <option key={d} value={d}>Div {d}</option>
           ))}
         </select>
-        <select className="form-select" value={sortKey} onChange={(e) => setSortKey(e.target.value)}>
+        <select className="form-select" aria-label="Sort students" value={sortKey} onChange={(e) => setSortKey(e.target.value)}>
           {Object.entries(SORTS).map(([key, s]) => (
             <option key={key} value={key}>Sort: {s.label}</option>
           ))}
         </select>
       </div>
 
-      {error && <div className="auth-error">{error}</div>}
-      {notice && (
-        <div style={{ padding: "8px 12px", borderRadius: 8, background: "#ecfdf5", color: "#065f46", fontSize: 13, marginBottom: 12 }}>
-          {notice}
-        </div>
-      )}
+      <ErrorState message={error} onRetry={load} onDismiss={() => setError(null)} />
+      <SuccessNotification message={notice} onDismiss={() => setNotice(null)} />
 
-      {pagedStudents.length === 0 ? (
-        <EmptyState>{isLoading ? "Loading students…" : "No students match your filters."}</EmptyState>
+      <SectionCard>
+      {isLoading && pagedStudents.length === 0 ? (
+        <LoadingSpinner label="Loading students…" />
+      ) : pagedStudents.length === 0 ? (
+        <EmptyState
+          icon={Users}
+          title="No students match your filters"
+          description="Try clearing or adjusting your course, year, division, or roll number filters."
+        />
       ) : (
         <>
           <div className="table-container">
@@ -460,24 +462,16 @@ export default function StudentRoster() {
             </table>
           </div>
 
-          {totalPages > 1 && (
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 12, fontSize: 12.5 }}>
-              <span style={{ color: "var(--text-muted)" }}>
-                Showing {(currentPage - 1) * PAGE_SIZE + 1}–{Math.min(currentPage * PAGE_SIZE, visible.length)} of {visible.length} students
-              </span>
-              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                <button className="btn btn-outline btn-sm" disabled={currentPage <= 1} onClick={() => setPage((p) => p - 1)}>
-                  <ChevronLeft size={14} /> Prev
-                </button>
-                <span>Page {currentPage} / {totalPages}</span>
-                <button className="btn btn-outline btn-sm" disabled={currentPage >= totalPages} onClick={() => setPage((p) => p + 1)}>
-                  Next <ChevronRight size={14} />
-                </button>
-              </div>
-            </div>
-          )}
+          <Pagination
+            page={currentPage}
+            totalPages={totalPages}
+            totalItems={visible.length}
+            pageSize={PAGE_SIZE}
+            onPageChange={setPage}
+          />
         </>
       )}
+      </SectionCard>
 
       {/* Bulk Roll Number Assignment Modal */}
       {showBulkModal && (

@@ -12,13 +12,16 @@ import {
   FileSpreadsheet,
   KeyRound,
   LayoutDashboard,
+  Pencil,
   PlusCircle,
   RefreshCw,
+  Save,
   Settings,
   Trash2,
   Upload,
   UserPlus,
   Users,
+  X,
   Zap,
 } from "lucide-react";
 import {
@@ -45,6 +48,7 @@ import {
   transferCourseStudent,
   updateCourse,
   updateCourseTeacherRole,
+  updateStudentRollNumber,
 } from "../api";
 import { BarChart } from "./AnalyticsCharts";
 import ExportReportsModal from "./ExportReportsModal";
@@ -99,6 +103,9 @@ export default function CourseDetail({ courseId, currentUser, allCourses = [], o
   const [availStudents, setAvailStudents] = useState([]);
   const [selectedToEnroll, setSelectedToEnroll] = useState([]);
   const [transferTarget, setTransferTarget] = useState("");
+  const [editingRollUserId, setEditingRollUserId] = useState(null);
+  const [editingRollValue, setEditingRollValue] = useState("");
+  const [savingRoll, setSavingRoll] = useState(false);
 
   // Attach activity controls
   const [allAssignments, setAllAssignments] = useState([]);
@@ -223,6 +230,28 @@ export default function CourseDetail({ courseId, currentUser, allCourses = [], o
       reload();
     } catch (err) {
       setError(err.message);
+    }
+  };
+
+  const handleSaveRollNumber = async (stu) => {
+    const trimmed = editingRollValue.trim();
+    if (!trimmed) {
+      setError("Roll number cannot be empty.");
+      return;
+    }
+    setSavingRoll(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await updateStudentRollNumber(courseId, stu.user_id, trimmed);
+      setEditingRollUserId(null);
+      setEditingRollValue("");
+      setNotice(`Updated roll number for ${stu.name} to ${trimmed}.`);
+      reload();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSavingRoll(false);
     }
   };
 
@@ -519,7 +548,58 @@ export default function CourseDetail({ courseId, currentUser, allCourses = [], o
                     {students.map((s) => (
                       <tr key={s.user_id}>
                         <td style={{ fontFamily: "monospace", fontWeight: 700, color: s.roll_number ? "var(--primary)" : "var(--text-muted)" }}>
-                          {s.roll_number || "—"}
+                          {editingRollUserId === s.user_id ? (
+                            <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                              <input
+                                className="form-input"
+                                style={{ width: 90, padding: "4px 6px", fontSize: 12, fontFamily: "monospace" }}
+                                value={editingRollValue}
+                                onChange={(e) => setEditingRollValue(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") handleSaveRollNumber(s);
+                                  if (e.key === "Escape") setEditingRollUserId(null);
+                                }}
+                                autoFocus
+                              />
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                style={{ padding: "3px 6px" }}
+                                disabled={savingRoll}
+                                onClick={() => handleSaveRollNumber(s)}
+                                title="Save roll number"
+                              >
+                                <Save size={11} />
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-outline btn-sm"
+                                style={{ padding: "3px 6px" }}
+                                onClick={() => setEditingRollUserId(null)}
+                                title="Cancel"
+                              >
+                                <X size={11} />
+                              </button>
+                            </div>
+                          ) : (
+                            <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                              <span>{s.roll_number || "—"}</span>
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  className="btn btn-outline btn-sm"
+                                  style={{ padding: "2px 5px" }}
+                                  onClick={() => {
+                                    setEditingRollUserId(s.user_id);
+                                    setEditingRollValue(s.roll_number || "");
+                                  }}
+                                  title="Edit roll number"
+                                >
+                                  <Pencil size={11} />
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </td>
                         <td>
                           <div style={{ fontWeight: 600 }}>{s.name}</div>

@@ -1,6 +1,7 @@
-import { useState } from "react";
-import { X, Save } from "lucide-react";
+import { useEffect, useState } from "react";
+import { AlertTriangle, X, Save } from "lucide-react";
 import {
+  fetchContentImpact,
   updateAssignment,
   updateCodingTest,
   updatePractical,
@@ -23,6 +24,19 @@ function toLocalDatetimeInput(iso) {
 export default function ActivityEditModal({ kind, item, allProblems = [], allStudents = [], onClose, onSaved }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
+  const [impact, setImpact] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchContentImpact(kind, item.id)
+      .then((res) => {
+        if (active) setImpact(res);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [kind, item.id]);
   const [penaltyPolicy, setPenaltyPolicy] = useState(() => {
     if (kind === "problem") return null;
     const base = defaultPenaltyForm(kind);
@@ -40,6 +54,8 @@ export default function ActivityEditModal({ kind, item, allProblems = [], allStu
       return {
         title: item.title || "",
         description: item.description || "",
+        input_format: item.input_format || "",
+        output_format: item.output_format || "",
         difficulty: item.difficulty || "Easy",
         topic: item.topic || "",
         constraints: item.constraints || "",
@@ -102,6 +118,8 @@ export default function ActivityEditModal({ kind, item, allProblems = [], allStu
         await updateProblem(item.id, {
           title: form.title,
           description: form.description,
+          input_format: form.input_format || null,
+          output_format: form.output_format || null,
           difficulty: form.difficulty,
           topic: form.topic,
           constraints: form.constraints || null,
@@ -189,6 +207,32 @@ export default function ActivityEditModal({ kind, item, allProblems = [], allStu
           </button>
         </div>
 
+        {impact && (impact.submissions_count > 0 || impact.completed_attempts > 0 || impact.in_progress_attempts > 0) && (
+          <div
+            style={{
+              padding: "10px 12px",
+              borderRadius: 8,
+              background: "#fffbeb",
+              border: "1px solid #fde68a",
+              color: "#92400e",
+              fontSize: 12.5,
+              marginBottom: 12,
+              display: "flex",
+              alignItems: "flex-start",
+              gap: 8,
+            }}
+          >
+            <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+            <span>
+              <strong>Active academic records detected:</strong>{" "}
+              {impact.submissions_count ? `${impact.submissions_count} student submission(s)` : ""}
+              {impact.in_progress_attempts ? ` · ${impact.in_progress_attempts} in-progress test attempt(s)` : ""}
+              {impact.completed_attempts ? ` · ${impact.completed_attempts} completed attempt(s)` : ""}.
+              Existing submissions, marks, and uploaded files will remain preserved.
+            </span>
+          </div>
+        )}
+
         {error && <div className="auth-error" style={{ marginBottom: 12 }}>{error}</div>}
 
         <form onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -220,6 +264,16 @@ export default function ActivityEditModal({ kind, item, allProblems = [], allStu
               <div>
                 <label className="form-label">Description</label>
                 <textarea className="form-input" rows={4} required value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                <div>
+                  <label className="form-label">Input Format</label>
+                  <textarea className="form-input" rows={2} value={form.input_format} onChange={(e) => setForm({ ...form, input_format: e.target.value })} />
+                </div>
+                <div>
+                  <label className="form-label">Output Format</label>
+                  <textarea className="form-input" rows={2} value={form.output_format} onChange={(e) => setForm({ ...form, output_format: e.target.value })} />
+                </div>
               </div>
               <div>
                 <label className="form-label">Constraints</label>

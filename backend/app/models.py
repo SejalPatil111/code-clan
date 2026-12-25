@@ -1174,3 +1174,121 @@ class CourseActivity(Base):
         Index("ix_course_act_course", "course_id"),
         Index("ix_course_act_lookup", "activity_type", "activity_id"),
     )
+
+
+# =========================================================
+# PERSISTENT AUDIT LOGS (Append-only administrative & academic audit trail)
+# =========================================================
+
+class AuditLog(Base):
+    """
+    Append-only persistent audit trail for sensitive operations:
+    student deactivation/reactivation/deletion, graduated batch purges,
+    roll number edits, backup verification, and academic content edits/deletes.
+    Never stores passwords, tokens, or secrets.
+    """
+    __tablename__ = "audit_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    action = Column(String(80), nullable=False, index=True)
+    actor_id = Column(Integer, nullable=True, index=True)
+    actor_role = Column(String(20), nullable=True)
+    target_id = Column(Integer, nullable=True, index=True)
+    outcome = Column(String(20), nullable=False, default="success", server_default="success")
+    ip = Column(String(64), nullable=True)
+    details_json = Column(Text, nullable=True)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False, index=True)
+
+    __table_args__ = (
+        Index("ix_audit_action_created", "action", "created_at"),
+    )
+
+
+# =========================================================
+# LEADERBOARD XP SEASONS (15-Day Clan-Specific Competitions)
+# =========================================================
+
+class LeaderboardSeason(Base):
+    """
+    A 15-day clan-specific leaderboard competition season.
+    - Every clan (`courses.id`) has at most one active season at any time.
+    - Periods are continuous and non-overlapping: [start_at, end_at).
+    - Closing a season snapshots final rankings into `leaderboard_season_results`
+      and starts the next season without ever resetting students' lifetime XP.
+    """
+    __tablename__ = "leaderboard_seasons"
+
+    id = Column(Integer, primary_key=True, index=True)
+    course_id = Column(Integer, ForeignKey("courses.id", ondelete="CASCADE"), nullable=False, index=True)
+    season_number = Column(Integer, nullable=False)
+    name = Column(String(120), nullable=False)
+    start_at = Column(DateTime, nullable=False, index=True)
+    end_at = Column(DateTime, nullable=False, index=True)
+    status = Column(String(20), nullable=False, default="active", server_default="active", index=True)  # active | completed
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    completed_at = Column(DateTime, nullable=True)
+
+    results = relationship(
+        "LeaderboardSeasonResult",
+        back_populates="season",
+        cascade="all, delete-orphan",
+    )
+
+    __table_args__ = (
+        UniqueConstraint("course_id", "season_number", name="uq_leaderboard_season_course_num"),
+        Index("ix_leaderboard_season_course_status", "course_id", "status"),
+    )
+
+
+class LeaderboardSeasonResult(Base):
+    """
+    Preserved historical ranking snapshot for a completed 15-day clan season.
+    """
+    __tablename__ = "leaderboard_season_results"
+
+    id = Column(Integer, primary_key=True, index=True)
+    season_id = Column(Integer, ForeignKey("leaderboard_seasons.id", ondelete="CASCADE"), nullable=False, index=True)
+    course_id = Column(Integer, ForeignKey("courses.id", ondelete="CASCADE"), nullable=False, index=True)
+    student_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    student_name = Column(String(100), nullable=False)
+    roll_number = Column(String(40), nullable=True)
+    rank = Column(Integer, nullable=False)
+    seasonal_xp = Column(Integer, nullable=False, default=0)
+    lifetime_xp = Column(Integer, nullable=False, default=0)
+    problems_solved = Column(Integer, nullable=False, default=0)
+    tests_completed = Column(Integer, nullable=False, default=0)
+    xp_deducted = Column(Integer, nullable=False, default=0)
+    recorded_at = Column(DateTime, server_default=func.now(), nullable=False)
+
+    season = relationship("LeaderboardSeason", back_populates="results")
+
+    __table_args__ = (
+        UniqueConstraint("season_id", "student_id", name="uq_season_result_season_student"),
+        Index("ix_season_result_course_rank", "course_id", "season_id", "rank"),
+    )
+
+
+# =========================================================
+# ADMIN CLAN DELETION JOBS (Progress, Idempotency & Audit)
+# =========================================================
+
+class ClanDeletionJob(Base):
+    """
+    Tracks staged permanent clan deletion jobs so large clans can be deleted safely
+    without duplicate concurrent executions and with clear stage-level progress.
+    """
+    __tablename__ = "clan_deletion_jobs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    course_id = Column(Integer, nullable=False, index=True)
+    clan_name = Column(String(200), nullable=False)
+    actor_id = Column(Integer, nullable=True, index=True)
+    status = Column(String(20), nullable=False, default="pending", server_default="pending", index=True)  # pending | running | completed | failed
+    current_stage = Column(String(80), nullable=False, default="initializing")
+    completed_stages_json = Column(Text, nullable=True)
+    backup_id = Column(String(200), nullable=False)
+    report_export_ref = Column(String(200), nullable=True)
+    summary_json = Column(Text, nullable=True)
+    error_message = Column(Text, nullable=True)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    completed_at = Column(DateTime, nullable=True)

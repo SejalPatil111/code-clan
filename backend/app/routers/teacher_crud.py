@@ -9,8 +9,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.audit import audit
@@ -27,11 +28,22 @@ from app.models import (
     CodingTest,
     CodingTestProblem,
     CodingTestStudent,
+    Course,
+    CourseActivity,
+    CourseMembership,
+    PenaltyEvent,
+    PenaltyPolicy,
     Problem,
+    ProblemDataset,
+    ProctoringEvent,
+    StudentPenalty,
     Submission,
+    SubmissionResult,
+    TestCase,
     User,
 )
 from app.rate_limit import client_ip
+from app.services.courses import get_teacher_course_role
 from app.services.penalties import sync_activity_penalties, upsert_policy
 from app.schemas import (
     AcademicPracticalResponse,
@@ -110,6 +122,45 @@ class ArchiveResult(BaseModel):
     archived: bool = True
     archived_at: datetime
     message: str
+    deleted_counts: Optional[Dict[str, int]] = None
+    reclaimed_bytes: int = 0
+    reclaimed_mb: float = 0.0
+
+
+ACTIVE_GRADING_STATUSES = ("Pending Evaluation", "Running")
+
+
+def _sub_payload_bytes(db: Session, sub_filter) -> int:
+    val = (
+        db.query(
+            func.coalesce(func.sum(func.length(Submission.code)), 0)
+            + func.coalesce(func.sum(func.length(Submission.files_json)), 0)
+        )
+        .filter(sub_filter)
+        .scalar()
+        or 0
+    )
+    return int(val)
+
+
+def _delete_activity_penalties(db: Session, activity_type: str, activity_id: int) -> int:
+    pen_ids = [
+        pid
+        for (pid,) in db.query(StudentPenalty.id)
+        .filter(StudentPenalty.activity_type == activity_type, StudentPenalty.activity_id == activity_id)
+        .all()
+    ]
+    if pen_ids:
+        db.query(PenaltyEvent).filter(PenaltyEvent.student_penalty_id.in_(pen_ids)).delete(synchronize_session=False)
+    cnt = (
+        db.query(StudentPenalty)
+        .filter(StudentPenalty.activity_type == activity_type, StudentPenalty.activity_id == activity_id)
+        .delete(synchronize_session=False)
+    )
+    db.query(PenaltyPolicy).filter(
+        PenaltyPolicy.activity_type == activity_type, PenaltyPolicy.activity_id == activity_id
+    ).delete(synchronize_session=False)
+    return int(cnt or 0)
 
 
 def _validate_date_range(start: Optional[datetime], end: Optional[datetime], start_name: str, end_name: str) -> None:
@@ -121,6 +172,172 @@ def _validate_date_range(start: Optional[datetime], end: Optional[datetime], sta
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"{end_name} must be after {start_name}.",
             )
+
+
+def _assert_content_authorized(db: Session, current_user: User, entity_type: str, entity: Any) -> None:
+    """
+    Enforce strict ownership / course-editor authorization:
+    - Admins: always authorized.
+    - Creator (`entity.created_by == current_user.id`): always authorized.
+    - Co-teacher with owner/editor role on a course containing this activity: authorized.
+    - Otherwise: 403 Forbidden (prevents unauthorized cross-teacher edits/deletes).
+    """
+    if (current_user.role or "").lower() == "admin":
+        return
+    if getattr(entity, "created_by", None) == current_user.id:
+        return
+    mapped_cids = [
+        cid
+        for (cid,) in db.query(CourseActivity.course_id)
+        .filter(CourseActivity.activity_type == entity_type, CourseActivity.activity_id == entity.id)
+        .all()
+    ]
+    for cid in mapped_cids:
+        role = get_teacher_course_role(db, cid, current_user)
+        if role in ("admin", "owner", "editor"):
+            return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=f"You are not authorized to modify or delete this {entity_type.replace('_', ' ')}.",
+    )
+
+
+@router.get("/teacher/content/{entity_type}/{entity_id}/impact", tags=["Teacher CRUD"])
+def get_content_deletion_impact(
+    entity_type: str,
+    entity_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_teacher),
+):
+    """Inspect references, assigned students, submissions, attachments, and reclaimable storage before editing/deleting."""
+    if entity_type == "problem":
+        obj = db.query(Problem).filter(Problem.id == entity_id, Problem.archived_at.is_(None)).first()
+        if not obj:
+            raise HTTPException(status_code=404, detail="Problem not found.")
+        _assert_content_authorized(db, current_user, "problem", obj)
+        asgn_refs = db.query(func.count(AssignmentProblem.id)).filter(AssignmentProblem.problem_id == obj.id).scalar() or 0
+        test_refs = db.query(func.count(CodingTestProblem.id)).filter(CodingTestProblem.problem_id == obj.id).scalar() or 0
+        prac_refs = db.query(func.count(AcademicPractical.id)).filter(AcademicPractical.problem_id == obj.id, AcademicPractical.archived_at.is_(None)).scalar() or 0
+        subs = db.query(func.count(Submission.id)).filter(Submission.problem_id == obj.id).scalar() or 0
+        active_grading = db.query(func.count(Submission.id)).filter(Submission.problem_id == obj.id, Submission.status.in_(ACTIVE_GRADING_STATUSES)).scalar() or 0
+        ds_bytes = db.query(func.coalesce(func.sum(func.length(ProblemDataset.content_b64)), 0)).filter(ProblemDataset.problem_id == obj.id).scalar() or 0
+        reclaim_bytes = _sub_payload_bytes(db, Submission.problem_id == obj.id) + int(ds_bytes)
+        total_refs = int(asgn_refs) + int(test_refs) + int(prac_refs)
+        can_perm = (total_refs == 0 and int(active_grading) == 0)
+        block_reason = None
+        if total_refs > 0:
+            block_reason = "This coding question is still referenced by active assignments, coding tests, or practicals. Remove those references or archive it instead."
+        elif active_grading > 0:
+            block_reason = "Submissions for this question are currently being graded. Wait for grading to complete before deleting."
+        return {
+            "entity_type": "problem",
+            "entity_id": obj.id,
+            "title": obj.title,
+            "referenced_by_assignments": int(asgn_refs),
+            "referenced_by_tests": int(test_refs),
+            "referenced_by_practicals": int(prac_refs),
+            "referencing_assignments": int(asgn_refs),
+            "referencing_coding_tests": int(test_refs),
+            "referencing_practicals": int(prac_refs),
+            "total_references": total_refs,
+            "submissions_count": int(subs),
+            "has_student_records": int(subs) > 0,
+            "estimated_reclaimable_bytes": reclaim_bytes,
+            "estimated_reclaimable_mb": round(reclaim_bytes / (1024 * 1024), 3),
+            "can_permanently_delete": can_perm,
+            "block_reason": block_reason,
+            "recommended_action": "delete" if (can_perm and int(subs) == 0) else "archive",
+        }
+    if entity_type == "assignment":
+        obj = db.query(Assignment).filter(Assignment.id == entity_id, Assignment.archived_at.is_(None)).first()
+        if not obj:
+            raise HTTPException(status_code=404, detail="Assignment not found.")
+        _assert_content_authorized(db, current_user, "assignment", obj)
+        assigned = db.query(func.count(AssignmentStudent.id)).filter(AssignmentStudent.assignment_id == obj.id).scalar() or 0
+        subs = db.query(func.count(Submission.id)).filter(Submission.assignment_id == obj.id).scalar() or 0
+        active_grading = db.query(func.count(Submission.id)).filter(Submission.assignment_id == obj.id, Submission.status.in_(ACTIVE_GRADING_STATUSES)).scalar() or 0
+        reclaim_bytes = _sub_payload_bytes(db, Submission.assignment_id == obj.id)
+        can_perm = int(active_grading) == 0
+        block_reason = "Submissions for this assignment are currently being graded." if not can_perm else None
+        return {
+            "entity_type": "assignment",
+            "entity_id": obj.id,
+            "title": obj.title,
+            "assigned_students": int(assigned),
+            "submissions_count": int(subs),
+            "has_student_records": int(subs) > 0,
+            "estimated_reclaimable_bytes": reclaim_bytes,
+            "estimated_reclaimable_mb": round(reclaim_bytes / (1024 * 1024), 3),
+            "can_permanently_delete": can_perm,
+            "block_reason": block_reason,
+            "recommended_action": "delete" if int(subs) == 0 else "archive",
+        }
+    if entity_type == "practical":
+        obj = db.query(AcademicPractical).filter(AcademicPractical.id == entity_id, AcademicPractical.archived_at.is_(None)).first()
+        if not obj:
+            raise HTTPException(status_code=404, detail="Academic practical not found.")
+        _assert_content_authorized(db, current_user, "practical", obj)
+        assigned = db.query(func.count(AcademicPracticalStudent.id)).filter(AcademicPracticalStudent.practical_id == obj.id).scalar() or 0
+        submitted = db.query(func.count(AcademicPracticalStudent.id)).filter(AcademicPracticalStudent.practical_id == obj.id, AcademicPracticalStudent.submitted_at.isnot(None)).scalar() or 0
+        evaluated = db.query(func.count(AcademicPracticalStudent.id)).filter(AcademicPracticalStudent.practical_id == obj.id, AcademicPracticalStudent.marks_obtained.isnot(None)).scalar() or 0
+        attachments = db.query(func.count(AcademicPracticalStudent.id)).filter(AcademicPracticalStudent.practical_id == obj.id, AcademicPracticalStudent.attachment_content_b64.isnot(None)).scalar() or 0
+        att_bytes = db.query(func.coalesce(func.sum(func.length(AcademicPracticalStudent.attachment_content_b64)), 0)).filter(AcademicPracticalStudent.practical_id == obj.id).scalar() or 0
+        subs = db.query(func.count(Submission.id)).filter(Submission.practical_id == obj.id).scalar() or 0
+        active_grading = db.query(func.count(Submission.id)).filter(Submission.practical_id == obj.id, Submission.status.in_(ACTIVE_GRADING_STATUSES)).scalar() or 0
+        reclaim_bytes = _sub_payload_bytes(db, Submission.practical_id == obj.id) + int(att_bytes)
+        can_perm = int(active_grading) == 0
+        has_records = (int(submitted) > 0 or int(evaluated) > 0 or int(subs) > 0)
+        block_reason = "Submissions for this practical are currently being graded." if not can_perm else None
+        return {
+            "entity_type": "practical",
+            "entity_id": obj.id,
+            "title": f"Practical #{obj.practical_number}: {obj.title}",
+            "assigned_students": int(assigned),
+            "submitted_count": int(submitted),
+            "evaluated_count": int(evaluated),
+            "attachments_count": int(attachments),
+            "submissions_count": int(subs),
+            "has_student_records": has_records,
+            "estimated_reclaimable_bytes": reclaim_bytes,
+            "estimated_reclaimable_mb": round(reclaim_bytes / (1024 * 1024), 3),
+            "can_permanently_delete": can_perm,
+            "block_reason": block_reason,
+            "recommended_action": "delete" if not has_records else "archive",
+        }
+    if entity_type == "coding_test":
+        obj = db.query(CodingTest).filter(CodingTest.id == entity_id, CodingTest.archived_at.is_(None)).first()
+        if not obj:
+            raise HTTPException(status_code=404, detail="Coding test not found.")
+        _assert_content_authorized(db, current_user, "coding_test", obj)
+        assigned = db.query(func.count(CodingTestStudent.id)).filter(CodingTestStudent.coding_test_id == obj.id).scalar() or 0
+        completed = db.query(func.count(CodingTestStudent.id)).filter(CodingTestStudent.coding_test_id == obj.id, CodingTestStudent.status.in_(("submitted", "completed"))).scalar() or 0
+        in_progress = db.query(func.count(CodingTestStudent.id)).filter(CodingTestStudent.coding_test_id == obj.id, CodingTestStudent.status == "in_progress").scalar() or 0
+        subs = db.query(func.count(Submission.id)).filter(Submission.coding_test_id == obj.id).scalar() or 0
+        active_grading = db.query(func.count(Submission.id)).filter(Submission.coding_test_id == obj.id, Submission.status.in_(ACTIVE_GRADING_STATUSES)).scalar() or 0
+        reclaim_bytes = _sub_payload_bytes(db, Submission.coding_test_id == obj.id)
+        can_perm = (int(in_progress) == 0 and int(active_grading) == 0)
+        has_records = (int(completed) > 0 or int(subs) > 0)
+        block_reason = None
+        if int(in_progress) > 0:
+            block_reason = f"{in_progress} student(s) are currently attempting this coding test. Close or cancel active attempts before permanently deleting."
+        elif int(active_grading) > 0:
+            block_reason = "Test submissions are currently being graded. Wait for grading to complete before deleting."
+        return {
+            "entity_type": "coding_test",
+            "entity_id": obj.id,
+            "title": obj.title,
+            "assigned_students": int(assigned),
+            "completed_attempts": int(completed),
+            "in_progress_attempts": int(in_progress),
+            "submissions_count": int(subs),
+            "has_student_records": has_records,
+            "estimated_reclaimable_bytes": reclaim_bytes,
+            "estimated_reclaimable_mb": round(reclaim_bytes / (1024 * 1024), 3),
+            "can_permanently_delete": can_perm,
+            "block_reason": block_reason,
+            "recommended_action": "delete" if (can_perm and not has_records) else "archive",
+        }
+    raise HTTPException(status_code=400, detail="Unsupported entity_type. Use problem, assignment, practical, or coding_test.")
 
 
 # =========================================================
@@ -139,6 +356,7 @@ def _update_problem_impl(
     prob = db.query(Problem).filter(Problem.id == problem_id, Problem.archived_at.is_(None)).first()
     if not prob:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Problem not found.")
+    _assert_content_authorized(db, current_user, "problem", prob)
 
     data = payload.model_dump(exclude_unset=True)
     if "environment_id" in data and data["environment_id"] is not None:
@@ -195,20 +413,72 @@ def patch_problem(
 @router.delete("/problems/{problem_id}", response_model=ArchiveResult, tags=["Problems"])
 def archive_problem(
     problem_id: int, request: Request,
+    permanent: bool = Query(False),
     db: Session = Depends(get_db), current_user: User = Depends(require_teacher),
 ):
-    """Soft-delete a problem. Existing student submissions and test/assignment records are preserved."""
+    """Archive a coding practice question (default) or permanently delete it and its exclusive records."""
     prob = db.query(Problem).filter(Problem.id == problem_id, Problem.archived_at.is_(None)).first()
     if not prob:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Problem not found.")
+    _assert_content_authorized(db, current_user, "problem", prob)
     now = datetime.utcnow()
+    if permanent:
+        # Shared-question safeguard: never delete if referenced by assignments, tests, or practicals
+        has_activity_refs = (
+            db.query(AssignmentProblem.id).filter(AssignmentProblem.problem_id == prob.id).first() is not None
+            or db.query(CodingTestProblem.id).filter(CodingTestProblem.problem_id == prob.id).first() is not None
+            or db.query(AcademicPractical.id).filter(AcademicPractical.problem_id == prob.id).first() is not None
+        )
+        if has_activity_refs:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot permanently delete a coding question that is still referenced by assignments, coding tests, or practicals. Archive it instead.",
+            )
+        if db.query(Submission.id).filter(Submission.problem_id == prob.id, Submission.status.in_(ACTIVE_GRADING_STATUSES)).first() is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot delete while submissions for this question are still being graded.",
+            )
+        pid = prob.id
+        ds_bytes = db.query(func.coalesce(func.sum(func.length(ProblemDataset.content_b64)), 0)).filter(ProblemDataset.problem_id == pid).scalar() or 0
+        reclaimed_bytes = _sub_payload_bytes(db, Submission.problem_id == pid) + int(ds_bytes)
+        sub_ids = [sid for (sid,) in db.query(Submission.id).filter(Submission.problem_id == pid).all()]
+        deleted_counts = {
+            "submission_results": db.query(SubmissionResult).filter(SubmissionResult.submission_id.in_(sub_ids)).delete(synchronize_session=False) if sub_ids else 0,
+            "submissions": db.query(Submission).filter(Submission.problem_id == pid).delete(synchronize_session=False),
+            "test_cases": db.query(TestCase).filter(TestCase.problem_id == pid).delete(synchronize_session=False),
+            "datasets": db.query(ProblemDataset).filter(ProblemDataset.problem_id == pid).delete(synchronize_session=False),
+            "course_activities": db.query(CourseActivity).filter(CourseActivity.activity_type == "problem", CourseActivity.activity_id == pid).delete(synchronize_session=False),
+        }
+        db.query(Problem).filter(Problem.id == pid).delete(synchronize_session=False)
+        audit(
+            "problem_permanently_deleted",
+            ip=client_ip(request),
+            actor_id=current_user.id,
+            actor_role=current_user.role,
+            target_id=pid,
+            db=db,
+            deleted_counts=deleted_counts,
+            reclaimed_bytes=reclaimed_bytes,
+        )
+        db.commit()
+        return ArchiveResult(
+            id=pid,
+            entity="problem",
+            archived=False,
+            archived_at=now,
+            message="Coding practice question and its exclusive submissions/test cases permanently deleted.",
+            deleted_counts=deleted_counts,
+            reclaimed_bytes=reclaimed_bytes,
+            reclaimed_mb=round(reclaimed_bytes / (1024 * 1024), 3),
+        )
     prob.archived_at = now
-    db.commit()
     audit("problem_archived", ip=client_ip(request), actor_id=current_user.id,
-          actor_role=current_user.role, target_id=prob.id)
+          actor_role=current_user.role, target_id=prob.id, db=db)
+    db.commit()
     return ArchiveResult(
         id=prob.id, entity="problem", archived_at=now,
-        message="Problem deleted from active question bank. Existing student submissions are preserved.",
+        message="Problem archived from active question bank. Existing student submissions are preserved.",
     )
 
 
@@ -228,6 +498,7 @@ def _update_assignment_impl(
     asgn = db.query(Assignment).filter(Assignment.id == assignment_id, Assignment.archived_at.is_(None)).first()
     if not asgn:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignment not found.")
+    _assert_content_authorized(db, current_user, "assignment", asgn)
 
     data = payload.model_dump(exclude_unset=True)
     new_start = data.get("start_date", asgn.start_date)
@@ -307,17 +578,58 @@ def patch_assignment(
 @router.delete("/assignments/{assignment_id}", response_model=ArchiveResult, tags=["Assignments"])
 def archive_assignment(
     assignment_id: int, request: Request,
+    permanent: bool = Query(False),
     db: Session = Depends(get_db), current_user: User = Depends(require_teacher),
 ):
-    """Soft-delete an assignment. Historical student submissions and grades remain intact."""
+    """Archive an assignment (default) or permanently delete it and its exclusive student records."""
     asgn = db.query(Assignment).filter(Assignment.id == assignment_id, Assignment.archived_at.is_(None)).first()
     if not asgn:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignment not found.")
+    _assert_content_authorized(db, current_user, "assignment", asgn)
     now = datetime.utcnow()
+    if permanent:
+        if db.query(Submission.id).filter(Submission.assignment_id == asgn.id, Submission.status.in_(ACTIVE_GRADING_STATUSES)).first() is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot delete while submissions for this assignment are still being graded.",
+            )
+        aid = asgn.id
+        reclaimed_bytes = _sub_payload_bytes(db, Submission.assignment_id == aid)
+        sub_ids = [sid for (sid,) in db.query(Submission.id).filter(Submission.assignment_id == aid).all()]
+        deleted_counts = {
+            "submission_results": db.query(SubmissionResult).filter(SubmissionResult.submission_id.in_(sub_ids)).delete(synchronize_session=False) if sub_ids else 0,
+            "submissions": db.query(Submission).filter(Submission.assignment_id == aid).delete(synchronize_session=False),
+            "student_penalties": _delete_activity_penalties(db, "assignment", aid),
+            "assignment_students": db.query(AssignmentStudent).filter(AssignmentStudent.assignment_id == aid).delete(synchronize_session=False),
+            "assignment_problems": db.query(AssignmentProblem).filter(AssignmentProblem.assignment_id == aid).delete(synchronize_session=False),
+            "course_activities": db.query(CourseActivity).filter(CourseActivity.activity_type == "assignment", CourseActivity.activity_id == aid).delete(synchronize_session=False),
+        }
+        db.query(Assignment).filter(Assignment.id == aid).delete(synchronize_session=False)
+        audit(
+            "assignment_permanently_deleted",
+            ip=client_ip(request),
+            actor_id=current_user.id,
+            actor_role=current_user.role,
+            target_id=aid,
+            db=db,
+            deleted_counts=deleted_counts,
+            reclaimed_bytes=reclaimed_bytes,
+        )
+        db.commit()
+        return ArchiveResult(
+            id=aid,
+            entity="assignment",
+            archived=False,
+            archived_at=now,
+            message="Assignment and its exclusive student submissions/records permanently deleted. Shared problems preserved.",
+            deleted_counts=deleted_counts,
+            reclaimed_bytes=reclaimed_bytes,
+            reclaimed_mb=round(reclaimed_bytes / (1024 * 1024), 3),
+        )
     asgn.archived_at = now
-    db.commit()
     audit("assignment_archived", ip=client_ip(request), actor_id=current_user.id,
-          actor_role=current_user.role, target_id=asgn.id)
+          actor_role=current_user.role, target_id=asgn.id, db=db)
+    db.commit()
     return ArchiveResult(
         id=asgn.id, entity="assignment", archived_at=now,
         message="Assignment archived. Existing student submissions are preserved.",
@@ -340,6 +652,7 @@ def _update_coding_test_impl(
     test = db.query(CodingTest).filter(CodingTest.id == test_id, CodingTest.archived_at.is_(None)).first()
     if not test:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Coding test not found.")
+    _assert_content_authorized(db, current_user, "coding_test", test)
 
     data = payload.model_dump(exclude_unset=True)
     new_start = data.get("start_time", test.start_time)
@@ -350,7 +663,7 @@ def _update_coding_test_impl(
         db.query(CodingTestStudent.id)
         .filter(
             CodingTestStudent.coding_test_id == test.id,
-            CodingTestStudent.status != "not_started",
+            (CodingTestStudent.status != "not_started") | (CodingTestStudent.started_at.isnot(None)),
         )
         .first()
         is not None
@@ -434,17 +747,69 @@ def patch_coding_test(
 @router.delete("/coding-tests/{test_id}", response_model=ArchiveResult, tags=["Coding Tests"])
 def archive_coding_test(
     test_id: int, request: Request,
+    permanent: bool = Query(False),
     db: Session = Depends(get_db), current_user: User = Depends(require_teacher),
 ):
-    """Soft-delete a coding test. Existing student attempts, scores, XP, and submissions are preserved."""
+    """Archive a coding test (default) or permanently delete it when no students are actively attempting it."""
     test = db.query(CodingTest).filter(CodingTest.id == test_id, CodingTest.archived_at.is_(None)).first()
     if not test:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Coding test not found.")
+    _assert_content_authorized(db, current_user, "coding_test", test)
     now = datetime.utcnow()
+    if permanent:
+        in_progress = (
+            db.query(CodingTestStudent.id)
+            .filter(CodingTestStudent.coding_test_id == test.id, CodingTestStudent.status == "in_progress")
+            .first()
+        )
+        if in_progress is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot permanently delete a coding test while students are actively attempting it. Close or cancel active attempts first.",
+            )
+        if db.query(Submission.id).filter(Submission.coding_test_id == test.id, Submission.status.in_(ACTIVE_GRADING_STATUSES)).first() is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot delete while submissions for this coding test are still being graded.",
+            )
+        tid = test.id
+        reclaimed_bytes = _sub_payload_bytes(db, Submission.coding_test_id == tid)
+        sub_ids = [sid for (sid,) in db.query(Submission.id).filter(Submission.coding_test_id == tid).all()]
+        deleted_counts = {
+            "submission_results": db.query(SubmissionResult).filter(SubmissionResult.submission_id.in_(sub_ids)).delete(synchronize_session=False) if sub_ids else 0,
+            "proctoring_events": db.query(ProctoringEvent).filter(ProctoringEvent.coding_test_id == tid).delete(synchronize_session=False),
+            "student_penalties": _delete_activity_penalties(db, "coding_test", tid),
+            "submissions": db.query(Submission).filter(Submission.coding_test_id == tid).delete(synchronize_session=False),
+            "coding_test_students": db.query(CodingTestStudent).filter(CodingTestStudent.coding_test_id == tid).delete(synchronize_session=False),
+            "coding_test_problems": db.query(CodingTestProblem).filter(CodingTestProblem.coding_test_id == tid).delete(synchronize_session=False),
+            "course_activities": db.query(CourseActivity).filter(CourseActivity.activity_type == "coding_test", CourseActivity.activity_id == tid).delete(synchronize_session=False),
+        }
+        db.query(CodingTest).filter(CodingTest.id == tid).delete(synchronize_session=False)
+        audit(
+            "coding_test_permanently_deleted",
+            ip=client_ip(request),
+            actor_id=current_user.id,
+            actor_role=current_user.role,
+            target_id=tid,
+            db=db,
+            deleted_counts=deleted_counts,
+            reclaimed_bytes=reclaimed_bytes,
+        )
+        db.commit()
+        return ArchiveResult(
+            id=tid,
+            entity="coding_test",
+            archived=False,
+            archived_at=now,
+            message="Coding test and its exclusive attempts, submissions, and proctoring logs permanently deleted. Shared problems preserved.",
+            deleted_counts=deleted_counts,
+            reclaimed_bytes=reclaimed_bytes,
+            reclaimed_mb=round(reclaimed_bytes / (1024 * 1024), 3),
+        )
     test.archived_at = now
-    db.commit()
     audit("coding_test_archived", ip=client_ip(request), actor_id=current_user.id,
-          actor_role=current_user.role, target_id=test.id)
+          actor_role=current_user.role, target_id=test.id, db=db)
+    db.commit()
     return ArchiveResult(
         id=test.id, entity="coding_test", archived_at=now,
         message="Coding test archived. Existing student attempts and scores are preserved.",
@@ -469,6 +834,7 @@ def _update_practical_impl(
     ).first()
     if not prac:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Academic practical not found.")
+    _assert_content_authorized(db, current_user, "practical", prac)
 
     data = payload.model_dump(exclude_unset=True)
     new_start = data.get("start_date", prac.start_date)
@@ -541,19 +907,60 @@ def patch_practical(
 @router.delete("/practicals/{practical_id}", response_model=ArchiveResult, tags=["Academic Practicals"])
 def archive_practical(
     practical_id: int, request: Request,
+    permanent: bool = Query(False),
     db: Session = Depends(get_db), current_user: User = Depends(require_teacher),
 ):
-    """Soft-delete an academic practical. Student submissions and grades are preserved."""
+    """Archive a practical (default) or permanently delete it along with its exclusive submissions and attachments."""
     prac = db.query(AcademicPractical).filter(
         AcademicPractical.id == practical_id, AcademicPractical.archived_at.is_(None)
     ).first()
     if not prac:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Academic practical not found.")
+    _assert_content_authorized(db, current_user, "practical", prac)
     now = datetime.utcnow()
+    if permanent:
+        if db.query(Submission.id).filter(Submission.practical_id == prac.id, Submission.status.in_(ACTIVE_GRADING_STATUSES)).first() is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot delete while submissions for this practical are still being graded.",
+            )
+        pid = prac.id
+        att_bytes = db.query(func.coalesce(func.sum(func.length(AcademicPracticalStudent.attachment_content_b64)), 0)).filter(AcademicPracticalStudent.practical_id == pid).scalar() or 0
+        reclaimed_bytes = _sub_payload_bytes(db, Submission.practical_id == pid) + int(att_bytes)
+        sub_ids = [sid for (sid,) in db.query(Submission.id).filter(Submission.practical_id == pid).all()]
+        deleted_counts = {
+            "submission_results": db.query(SubmissionResult).filter(SubmissionResult.submission_id.in_(sub_ids)).delete(synchronize_session=False) if sub_ids else 0,
+            "academic_practical_students": db.query(AcademicPracticalStudent).filter(AcademicPracticalStudent.practical_id == pid).delete(synchronize_session=False),
+            "submissions": db.query(Submission).filter(Submission.practical_id == pid).delete(synchronize_session=False),
+            "student_penalties": _delete_activity_penalties(db, "practical", pid),
+            "course_activities": db.query(CourseActivity).filter(CourseActivity.activity_type == "practical", CourseActivity.activity_id == pid).delete(synchronize_session=False),
+        }
+        db.query(AcademicPractical).filter(AcademicPractical.id == pid).delete(synchronize_session=False)
+        audit(
+            "practical_permanently_deleted",
+            ip=client_ip(request),
+            actor_id=current_user.id,
+            actor_role=current_user.role,
+            target_id=pid,
+            db=db,
+            deleted_counts=deleted_counts,
+            reclaimed_bytes=reclaimed_bytes,
+        )
+        db.commit()
+        return ArchiveResult(
+            id=pid,
+            entity="practical",
+            archived=False,
+            archived_at=now,
+            message="Practical and its exclusive student submissions/attachments permanently deleted. Shared problems preserved.",
+            deleted_counts=deleted_counts,
+            reclaimed_bytes=reclaimed_bytes,
+            reclaimed_mb=round(reclaimed_bytes / (1024 * 1024), 3),
+        )
     prac.archived_at = now
-    db.commit()
     audit("practical_archived", ip=client_ip(request), actor_id=current_user.id,
-          actor_role=current_user.role, target_id=prac.id)
+          actor_role=current_user.role, target_id=prac.id, db=db)
+    db.commit()
     return ArchiveResult(
         id=prac.id, entity="practical", archived_at=now,
         message="Academic practical archived. Existing student records and grades are preserved.",

@@ -19,7 +19,7 @@ import { BarChart } from "./AnalyticsCharts";
 import { downloadAllVisibleCharts } from "./chartExport";
 import ExportReportsModal from "./ExportReportsModal";
 import StudentAnalytics from "./StudentAnalytics";
-import { EmptyState, SectionCard, StatCard } from "./ui";
+import { EmptyState, ErrorState, PageHeader, SectionCard, StatCard } from "./ui";
 import { formatDate } from "./format";
 import "./dashboard.css";
 
@@ -161,23 +161,21 @@ export default function ClassAnalytics() {
 
   return (
     <div className="dash" ref={chartsRootRef}>
-      {/* Header & Filters */}
-      <div className="card">
-        <div className="section-head" style={{ flexWrap: "wrap", gap: 10 }}>
-          <div>
-            <h2 style={{ fontSize: 20, display: "flex", alignItems: "center", gap: 8, margin: 0 }}>
-              <BarChart3 size={20} color="#4f46e5" /> Overall Class Progress &amp; Performance Report
-            </h2>
-            <p style={{ color: "var(--text-muted)", fontSize: 13, margin: "4px 0 0" }}>
-              {data ? `Window: ${data.start_date} to ${data.end_date}` : "Class-wide marks, submission percentages, XP distribution, and student-wise tracking"}
-            </p>
-          </div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+      <PageHeader
+        title="Overall Class Progress & Performance Report"
+        description={
+          data
+            ? `Window: ${data.start_date} to ${data.end_date} · Class-wide marks, submission percentages, XP distribution, and student-wise tracking`
+            : "Class-wide marks, submission percentages, XP distribution, and student-wise tracking"
+        }
+        icon={BarChart3}
+        actions={
+          <>
             <button className="btn btn-outline btn-sm" onClick={handleSyncPenalties} disabled={syncing}>
               <Clock size={13} /> {syncing ? "Checking…" : "Sync Penalties"}
             </button>
             <button className="btn btn-outline btn-sm" onClick={load} disabled={loading}>
-              <RefreshCw size={13} /> Refresh
+              <RefreshCw size={13} className={loading ? "spin-icon" : ""} /> Refresh
             </button>
             <button className="btn btn-outline btn-sm" onClick={() => downloadAllVisibleCharts(chartsRootRef.current)}>
               <Download size={13} /> Download All Graphs
@@ -185,11 +183,13 @@ export default function ClassAnalytics() {
             <button className="btn btn-primary btn-sm" onClick={() => setShowExport(true)}>
               <Download size={13} /> Export Reports
             </button>
-          </div>
-        </div>
+          </>
+        }
+      />
 
-        {/* Filter Bar */}
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8, marginTop: 12 }}>
+      {/* Filter Bar */}
+      <div className="card" style={{ padding: "14px 18px" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8 }}>
           <select className="form-select" value={courseId} onChange={(e) => setCourseId(e.target.value)}>
             <option value="">All My Courses / Classes</option>
             {courses.map((c) => (
@@ -258,7 +258,7 @@ export default function ClassAnalytics() {
         </div>
       </div>
 
-      {error && <div className="auth-error">{error}</div>}
+      <ErrorState message={error} onRetry={load} />
 
       {/* Class KPIs */}
       <div className="stat-grid">

@@ -26,6 +26,7 @@ from app import models  # noqa: F401  (register tables)
 from app.user_admin import (
     ROLES,
     UserAdminError,
+    bootstrap_first_admin,
     create_admin_with_password,
     ensure_invite_columns,
     issue_invite,
@@ -53,6 +54,18 @@ def main(argv=None) -> int:
     a.add_argument("--email", required=True)
     a.add_argument("--name", default="Administrator")
 
+    b = sub.add_parser(
+        "bootstrap-first-admin",
+        help="one-time initial production admin creation (permanently disabled once any admin exists)",
+    )
+    b.add_argument("--email", required=True)
+    b.add_argument("--name", default="Department Administrator")
+    b.add_argument(
+        "--bootstrap-token",
+        default=None,
+        help="one-time bootstrap token (required if FIRST_ADMIN_BOOTSTRAP_TOKEN is set in env)",
+    )
+
     i = sub.add_parser("invite", help="create (or re-issue) a one-time invite code")
     i.add_argument("--email", required=True)
     i.add_argument("--name")
@@ -77,6 +90,18 @@ def main(argv=None) -> int:
         if args.cmd == "create-admin":
             user = create_admin_with_password(db, args.name, args.email, _prompt_password())
             print(f"Admin created: {user.email} (id {user.id}). You can log in now.")
+        elif args.cmd == "bootstrap-first-admin":
+            expected = os.getenv("FIRST_ADMIN_BOOTSTRAP_TOKEN", "").strip() or None
+            user = bootstrap_first_admin(
+                db,
+                args.name,
+                args.email,
+                _prompt_password(),
+                expected_token=expected,
+                provided_token=args.bootstrap_token,
+            )
+            print(f"First administrator bootstrapped: {user.email} (id {user.id}).")
+            print("Bootstrap is now permanently disabled for this database. Remove FIRST_ADMIN_BOOTSTRAP_TOKEN from .env.")
         elif args.cmd == "invite":
             user, code, created = issue_invite(db, args.email, args.role, args.name)
             print(f"{'Created' if created else 'Re-invited'} {user.role} account: {user.email}")

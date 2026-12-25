@@ -17,12 +17,14 @@ import {
   BarChart3,
   Download,
   GraduationCap,
+  Database,
+  Building2,
 } from "lucide-react";
 import { fetchTeacherOverview, fetchTeacherProctoringOverview } from "../api";
-import { StatCard, ToolCard, SectionCard, StatusBadge, EmptyState } from "./ui";
+import { StatCard, ToolCard, SectionCard, StatusBadge, EmptyState, ErrorState } from "./ui";
 import ExportReportsModal from "./ExportReportsModal";
 import ProctoringSummaryModal from "./ProctoringSummaryModal";
-import { formatDate } from "./format";
+import { formatDate, getWelcomeDisplayName } from "./format";
 import "./dashboard.css";
 
 const DIFFICULTY_COLORS = { Easy: "#10b981", Medium: "#f59e0b", Hard: "#ef4444" };
@@ -62,17 +64,22 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
   };
 
   const userName = (id) => usersList.find((u) => u.id === id)?.name || `User #${id}`;
-  const firstName = currentUser.name.split(" ")[0];
+  const isAdmin = currentUser?.role === "admin";
+  const displayName = getWelcomeDisplayName(currentUser, isAdmin ? "Administrator" : "Teacher");
   const o = overview;
   const totalByDifficulty = o ? Object.values(o.difficulty_breakdown).reduce((a, b) => a + b, 0) : 0;
 
   return (
     <div className="dash">
       {/* HERO */}
-      <div className="dash-hero teacher">
+      <div className={`dash-hero ${isAdmin ? "admin" : "teacher"}`}>
         <div>
-          <h2>Welcome back, {firstName} 👋</h2>
-          <p>Your teaching command center: build content, run assessments, and track every student.</p>
+          <h2>Welcome back, {displayName}!</h2>
+          <p>
+            {isAdmin
+              ? "Here's an overview of your department courses, user management, student activities, and platform data."
+              : "Here's an overview of your courses, student activities, and academic progress."}
+          </p>
           <div className="hero-actions" style={{ marginTop: 16 }}>
             <button className="btn btn-hero" onClick={() => onNavigate("teacher_workspace", "create_problem")}>
               <PlusCircle size={16} /> New Problem
@@ -92,6 +99,16 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
             <button className="btn btn-hero" onClick={() => setShowExportModal(true)}>
               <Download size={16} /> Export Reports
             </button>
+            {isAdmin && (
+              <>
+                <button className="btn btn-hero" onClick={() => onNavigate("clan_management")}>
+                  <Building2 size={16} /> Clan Management
+                </button>
+                <button className="btn btn-hero" onClick={() => onNavigate("data_management")}>
+                  <Database size={16} /> Data &amp; Batch Purge
+                </button>
+              </>
+            )}
           </div>
         </div>
         <div className="hero-metric">
@@ -100,7 +117,7 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
         </div>
       </div>
 
-      {error && <div className="auth-error">{error}</div>}
+      <ErrorState message={error} onRetry={load} />
 
       {/* KPI CARDS */}
       <div className="stat-grid">
@@ -227,12 +244,30 @@ export default function TeacherDashboard({ currentUser, usersList, onNavigate })
             onClick={() => onNavigate("users")}
           />
           <ToolCard
-              icon={Sparkles}
-              title="AI Assistant"
-              description="Explain concepts, debug code, get hints"
-              color="#8b5cf6"
-                            onClick={() => onNavigate("ai_mentor")}
+            icon={Sparkles}
+            title="AI Assistant"
+            description="Explain concepts, debug code, get hints"
+            color="#8b5cf6"
+            onClick={() => onNavigate("ai_mentor")}
           />
+          {isAdmin && (
+            <>
+              <ToolCard
+                icon={Building2}
+                title="Clan Management"
+                description="Inspect all clans, storage usage, archive classes, or permanently delete graduated clans"
+                color="#0369a1"
+                onClick={() => onNavigate("clan_management")}
+              />
+              <ToolCard
+                icon={Database}
+                title="Data & Batch Purge"
+                description="Database storage report, verified backups, graduated batch purge & audit logs"
+                color="#0f766e"
+                onClick={() => onNavigate("data_management")}
+              />
+            </>
+          )}
         </div>
       </SectionCard>
 

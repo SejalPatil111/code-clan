@@ -17,8 +17,8 @@ import {
   GraduationCap,
 } from "lucide-react";
 import { fetchStudentOverview, fetchStudentPenalties } from "../api";
-import { StatCard, ToolCard, SectionCard, StatusBadge, AssignmentStatusBadge, EmptyState } from "./ui";
-import { formatDate } from "./format";
+import { StatCard, ToolCard, SectionCard, StatusBadge, AssignmentStatusBadge, EmptyState, ErrorState } from "./ui";
+import { formatDate, getWelcomeDisplayName } from "./format";
 import "./dashboard.css";
 
 export default function StudentDashboard({ currentUser, onNavigate }) {
@@ -54,7 +54,7 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
   };
 
   const o = overview;
-  const firstName = currentUser.name.split(" ")[0];
+  const displayName = getWelcomeDisplayName(currentUser, "Student");
   const acceptance = o && o.total_submissions ? Math.round((o.accepted_submissions / o.total_submissions) * 100) : 0;
   const testProgress = o && o.tests_available ? (o.tests_completed / o.tests_available) * 100 : 0;
 
@@ -63,7 +63,7 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
       {/* HERO */}
       <div className="dash-hero student">
         <div>
-          <h2>Hi {firstName}, ready to code? 🚀</h2>
+          <h2>Welcome back, {displayName}!</h2>
           {o && (o.roll_number || o.course_name) && (
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
               {o.roll_number && (
@@ -104,7 +104,7 @@ export default function StudentDashboard({ currentUser, onNavigate }) {
         </div>
       </div>
 
-      {error && <div className="auth-error">{error}</div>}
+      <ErrorState message={error} onRetry={load} />
 
       {/* KPI CARDS */}
       <div className="stat-grid">

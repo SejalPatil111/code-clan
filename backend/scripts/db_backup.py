@@ -44,15 +44,38 @@ load_dotenv()
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EXPECTED_TABLES = ("users", "problems", "submissions", "courses", "course_memberships", "course_activities")
-DUMP_FLAGS = [
+BASE_DUMP_FLAGS = [
     "--single-transaction",
     "--routines",
     "--triggers",
     "--events",
     "--default-character-set=utf8mb4",
-    "--set-gtid-purged=OFF",
     "--no-tablespaces",
 ]
+
+
+def _mysqldump_flags(exe: str) -> list[str]:
+    """Build client-compatible mysqldump flags (handles both Oracle MySQL and MariaDB clients)."""
+    flags = list(BASE_DUMP_FLAGS)
+    try:
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=5)
+        ver = (out.stdout or "") + (out.stderr or "")
+    except Exception:
+        ver = ""
+    if "mariadb" in ver.lower():
+        flags.append("--skip-ssl")
+    else:
+        flags.append("--set-gtid-purged=OFF")
+    return flags
+
+
+def _mysql_extra_flags(exe: str) -> list[str]:
+    try:
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=5)
+        ver = (out.stdout or "") + (out.stderr or "")
+    except Exception:
+        ver = ""
+    return ["--skip-ssl"] if "mariadb" in ver.lower() else []
 
 
 class BackupError(RuntimeError):
@@ -123,8 +146,17 @@ def _db_url(override: str | None = None):
 
 def _cmd_and_env(tool: str, url, extra: list[str], as_root: bool = False) -> tuple[list[str], dict]:
     env = dict(os.environ)
-    user = "root" if as_root else (url.username or "root")
-    pwd = (os.getenv("MYSQL_ROOT_PASSWORD") or url.password or "") if as_root else (url.password or "")
+    if as_root:
+        user = os.getenv("BACKUP_RESTORE_USER", "").strip() or "root"
+        pwd = (
+            os.getenv("BACKUP_RESTORE_PASSWORD", "").strip()
+            or os.getenv("MYSQL_ROOT_PASSWORD", "").strip()
+            or url.password
+            or ""
+        )
+    else:
+        user = url.username or "root"
+        pwd = url.password or ""
     env["MYSQL_PWD"] = pwd
 
     if os.getenv("BACKUP_MODE", "local").lower() == "docker":
@@ -137,7 +169,8 @@ def _cmd_and_env(tool: str, url, extra: list[str], as_root: bool = False) -> tup
         ]
         return cmd, env
     exe = _find_binary(tool, "MYSQLDUMP_PATH" if tool == "mysqldump" else "MYSQL_PATH")
-    cmd = [exe, "-h", url.host or "127.0.0.1", "-P", str(url.port or 3306), "-u", user, *extra]
+    client_flags = _mysqldump_flags(exe) if tool == "mysqldump" else _mysql_extra_flags(exe)
+    cmd = [exe, "-h", url.host or "127.0.0.1", "-P", str(url.port or 3306), "-u", user, *client_flags, *extra]
     return cmd, env
 
 
@@ -159,10 +192,10 @@ def _sync_remote(final: Path) -> None:
 
 def do_backup() -> Path:
     url = _db_url()
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    final = backup_dir() / f"codeclan-{stamp}.sql.gz"
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    final = backup_dir() / f"codeclan_db_backup_{stamp}.sql.gz"
     partial = final.with_suffix(".gz.partial")
-    cmd, env = _cmd_and_env("mysqldump", url, [*DUMP_FLAGS, url.database])
+    cmd, env = _cmd_and_env("mysqldump", url, [url.database])
     try:
         with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as proc, \
                 gzip.open(partial, "wb") as out:
@@ -176,10 +209,18 @@ def do_backup() -> Path:
         partial.unlink(missing_ok=True)
         raise BackupError(f"mysqldump failed (exit {rc}): {err.strip()[:500]}")
     partial.replace(final)
+    try:
+        os.chmod(final, 0o640)
+    except OSError:
+        pass
 
     digest = _sha256_file(final)
     sha_file = Path(f"{final}.sha256")
     sha_file.write_text(f"{digest}  {final.name}\n", encoding="utf-8")
+    try:
+        os.chmod(sha_file, 0o640)
+    except OSError:
+        pass
 
     problems = verify_file(final)
     if problems:
@@ -188,7 +229,6 @@ def do_backup() -> Path:
         raise BackupError("Backup written but failed verification: " + "; ".join(problems))
 
     _sync_remote(final)
-    _apply_retention()
     _log_event("backup", "success", {"file": str(final), "bytes": final.stat().st_size, "sha256": digest})
     return final
 
@@ -291,9 +331,13 @@ def do_test_restore(path: Path) -> dict[str, int]:
     try:
         do_restore(path, str(drill_url.render_as_string(hide_password=False)), assume_yes=True, as_root=True)
         counts: dict[str, int] = {}
-        for tbl in ("users", "courses", "problems", "submissions"):
-            out = _run_sql(f"SELECT COUNT(*) FROM `{tbl}`;", db_name=drill_db)
-            counts[tbl] = int(out.splitlines()[-1].strip())
+        for tbl in ("users", "courses", "course_memberships", "problems", "submissions", "alembic_version"):
+            try:
+                out = _run_sql(f"SELECT COUNT(*) FROM `{tbl}`;", db_name=drill_db)
+                counts[tbl] = int(out.splitlines()[-1].strip())
+            except BackupError:
+                if tbl != "alembic_version":
+                    raise
         _log_event("test_restore", "success", {"file": str(path), "drill_db": drill_db, "row_counts": counts})
         return counts
     finally:

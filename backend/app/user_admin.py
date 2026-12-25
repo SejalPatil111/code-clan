@@ -6,11 +6,13 @@ login). Secrets are never logged; invite codes are returned once and only a dige
 """
 
 from datetime import datetime, timedelta
+import hmac
 from typing import Optional, Tuple
 
 from sqlalchemy import func, inspect, text
 from sqlalchemy.orm import Session
 
+from app.audit import audit
 from app.auth import INVITE_TTL_HOURS, generate_invite_code, hash_invite_code, hash_password
 from app.models import User
 
@@ -63,6 +65,61 @@ def create_admin_with_password(db: Session, name: str, email: str, password: str
         )
     user = User(name=(name or "Administrator").strip(), email=email, role="admin", password_hash=hash_password(password))
     db.add(user)
+    db.flush()
+    audit(
+        "admin_account_created",
+        actor_id=user.id,
+        actor_role="admin",
+        target_id=user.id,
+        db=db,
+        email=user.email,
+        method="operator_cli",
+    )
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def bootstrap_first_admin(
+    db: Session,
+    name: str,
+    email: str,
+    password: str,
+    *,
+    expected_token: Optional[str] = None,
+    provided_token: Optional[str] = None,
+) -> User:
+    """
+    One-time initial production administrator creation.
+    - Permanently refuses to run once ANY administrator exists in the database.
+    - If `expected_token` is configured (e.g. FIRST_ADMIN_BOOTSTRAP_TOKEN), requires a constant-time match.
+    - Records the creation in the persistent audit log.
+    """
+    existing_admins = db.query(User).filter(User.role == "admin").count()
+    if existing_admins > 0:
+        raise UserAdminError(
+            "First-admin bootstrap is permanently disabled because an administrator account already exists."
+        )
+    if expected_token:
+        if not provided_token or not hmac.compare_digest(provided_token.strip().encode(), expected_token.strip().encode()):
+            raise UserAdminError("Invalid or missing one-time bootstrap token.")
+    email = _validate_email(email)
+    if len(password) < MIN_ADMIN_PASSWORD_LENGTH:
+        raise UserAdminError(f"Admin password must be at least {MIN_ADMIN_PASSWORD_LENGTH} characters.")
+    if _find(db, email):
+        raise UserAdminError("An account with this email already exists.")
+    user = User(name=(name or "Administrator").strip(), email=email, role="admin", password_hash=hash_password(password))
+    db.add(user)
+    db.flush()
+    audit(
+        "first_admin_bootstrapped",
+        actor_id=user.id,
+        actor_role="admin",
+        target_id=user.id,
+        db=db,
+        email=user.email,
+        token_verified=bool(expected_token),
+    )
     db.commit()
     db.refresh(user)
     return user

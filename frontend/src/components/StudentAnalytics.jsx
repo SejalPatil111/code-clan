@@ -25,7 +25,7 @@ import {
 } from "../api";
 import { ActivityHeatmap, AreaLineChart, BarChart, SubmissionBreakdownBar } from "./AnalyticsCharts";
 import ExportReportsModal from "./ExportReportsModal";
-import { EmptyState, SectionCard, StatCard, StatusBadge } from "./ui";
+import { EmptyState, ErrorState, PageHeader, SectionCard, StatCard, StatusBadge } from "./ui";
 import { formatDate } from "./format";
 import "./dashboard.css";
 
@@ -106,71 +106,71 @@ export default function StudentAnalytics({
 
   return (
     <div className="dash">
-      {/* Header & Filters */}
-      <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
-        <div>
-          <h2 style={{ fontSize: 20, display: "flex", alignItems: "center", gap: 8, margin: 0 }}>
-            <BarChart3 size={20} color="#4f46e5" />
-            {isTeacherView && stu
-              ? `Student Academic Profile: ${stu.name}${stu.roll_number ? ` (Roll No. ${stu.roll_number})` : ""}`
-              : "My Performance Analytics"}
-          </h2>
-          <p style={{ color: "var(--text-muted)", fontSize: 13, margin: "4px 0 0" }}>
-            {data ? `Analyzing ${data.start_date} to ${data.end_date}` : "Weekly and monthly progress, coding accuracy, and academic records"}
-            {isTeacherView && stu?.email ? ` · ${stu.email}` : ""}
-          </p>
-        </div>
+      <PageHeader
+        title={
+          isTeacherView && stu
+            ? `Student Academic Profile: ${stu.name}${stu.roll_number ? ` (Roll No. ${stu.roll_number})` : ""}`
+            : "My Performance Analytics"
+        }
+        description={`${
+          data
+            ? `Analyzing ${data.start_date} to ${data.end_date}`
+            : "Weekly and monthly progress, coding accuracy, and academic records"
+        }${isTeacherView && stu?.email ? ` · ${stu.email}` : ""}`}
+        icon={BarChart3}
+        actions={
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <select className="form-select" aria-label="Filter by activity type" value={activityType} onChange={(e) => setActivityType(e.target.value)}>
+              <option value="">All Activity Types</option>
+              <option value="coding_test">Coding Tests</option>
+              <option value="assignment">Assignments</option>
+              <option value="practical">Practicals</option>
+            </select>
 
-        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          <select className="form-select" value={activityType} onChange={(e) => setActivityType(e.target.value)}>
-            <option value="">All Activity Types</option>
-            <option value="coding_test">Coding Tests</option>
-            <option value="assignment">Assignments</option>
-            <option value="practical">Practicals</option>
-          </select>
+            <select
+              className="form-select"
+              aria-label="Select time period"
+              value={period}
+              onChange={(e) => {
+                setPeriod(e.target.value);
+                if (e.target.value !== "custom") {
+                  setStartDate("");
+                  setEndDate("");
+                }
+              }}
+            >
+              <option value="weekly">Weekly (8 weeks)</option>
+              <option value="monthly">Monthly (6 months)</option>
+              <option value="custom">Custom Range</option>
+            </select>
 
-          <select
-            className="form-select"
-            value={period}
-            onChange={(e) => {
-              setPeriod(e.target.value);
-              if (e.target.value !== "custom") {
-                setStartDate("");
-                setEndDate("");
-              }
-            }}
-          >
-            <option value="weekly">Weekly (8 weeks)</option>
-            <option value="monthly">Monthly (6 months)</option>
-            <option value="custom">Custom Range</option>
-          </select>
+            {period === "custom" && (
+              <>
+                <input type="date" className="form-input" aria-label="Start date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+                <input type="date" className="form-input" aria-label="End date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
+              </>
+            )}
 
-          {period === "custom" && (
-            <>
-              <input type="date" className="form-input" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
-              <input type="date" className="form-input" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
-            </>
-          )}
-
-          <button className="btn btn-outline btn-sm" onClick={load} disabled={loading}>
-            <RefreshCw size={13} /> Refresh
-          </button>
-
-          {isTeacherView && stu && (
-            <button className="btn btn-primary btn-sm" onClick={() => setShowExport(true)}>
-              <Download size={13} /> Export Report
+            <button className="btn btn-outline btn-sm" onClick={load} disabled={loading}>
+              <RefreshCw size={13} className={loading ? "spin-icon" : ""} /> Refresh
             </button>
-          )}
 
-          {onClose && (
-            <button className="btn btn-outline btn-sm" onClick={onClose}>
-              Back
-            </button>
-          )}
-        </div>
-      </div>
+            {isTeacherView && stu && (
+              <button className="btn btn-primary btn-sm" onClick={() => setShowExport(true)}>
+                <Download size={13} /> Export Report
+              </button>
+            )}
 
-      {error && <div className="auth-error">{error}</div>}
+            {onClose && (
+              <button className="btn btn-outline btn-sm" onClick={onClose}>
+                Back
+              </button>
+            )}
+          </div>
+        }
+      />
+
+      <ErrorState message={error} onRetry={load} />
 
       {/* Section A: Student Information */}
       {stu && (
