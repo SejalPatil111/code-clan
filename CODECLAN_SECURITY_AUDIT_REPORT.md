@@ -23,7 +23,7 @@
 | Docker Socket Isolation (Policy Proxy) | **PASS** | Re-verified live post-remediation (`run_proxy_audit.ps1 -Proxy policy`): **27/27** malicious probes **BLOCKED**, **3/3** legitimate sandbox ops **ALLOWED**, unrelated `audit-victim` untouched. |
 | Student Sandbox Isolation (Runtime) | **PARTIAL** | Live sandbox verified: `uid=65534:65534`, RO rootfs, `--network none`, `--ipc none`, `--cap-drop ALL`, `no-new-privileges`, bounded memory/cpus/pids/ulimits, zero host env secrets, zero `/var/run/docker.sock`, zero leftover containers. **gVisor `runsc` kernel isolation is `MANUAL REQUIRED` on Ubuntu Linux.** |
 | Production Debug Mode | **PASS** | `EXECUTION_ENV=production`, `SQL_ECHO=false`, no `--reload`, no bind mounts, static Nginx SPA. |
-| Dependency Vulnerability Scan | **PASS** (frontend) / **PARTIAL** (backend) | Frontend `npm audit`: **0 vulnerabilities** (resolved `semver 6.3.1 -> 6.3.2`, GHSA-rfgr-cjwv-66j6). Backend packages are current (`fastapi 0.142.2`, `starlette 1.7.0`, `cryptography 51.0.1`, `pillow 13.0.0`, `urllib3 2.8.0`, `SQLAlchemy 2.1.3`); `pip-audit` not pre-installed in venv. |
+| Dependency Vulnerability Scan | **PASS** (with 1 documented unpatched upstream CVE) | Frontend `npm audit`: **0 vulnerabilities** (`semver 6.3.2`). Backend `pip-audit -r backend/requirements.txt --strict`: 0 fixable vulnerabilities; 1 unpatched upstream CVE (`CVE-2026-137940` in latest `pillow 13.0.0`, no upstream fix released yet — affects `PIL.ImageMath` on crafted mode-`I` TIFFs, which CodeClan never invokes; explicitly ignored in CI until Pillow releases a fix). |
 
 ---
 

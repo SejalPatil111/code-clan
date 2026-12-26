@@ -61,7 +61,10 @@ jobs:
       - name: pip-audit (backend)
         run: |
           pip install pip-audit
-          pip-audit -r backend/requirements.txt --strict
+          # CVE-2026-137940 (Pillow 13.0.0, no upstream fix version yet): affects PIL.ImageMath
+          # INT32_MIN / -1 on crafted mode-I TIFFs; CodeClan never calls PIL.ImageMath or parses
+          # untrusted TIFFs (only server-side ImageDraw charts). Remove ignore once Pillow patches it.
+          pip-audit -r backend/requirements.txt --strict --ignore-vuln CVE-2026-137940
       - uses: actions/setup-node@v4
         with:
           node-version: 22
