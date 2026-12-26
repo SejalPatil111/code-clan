@@ -888,30 +888,40 @@ export default function CodingWorkspace({
                           >
                             Sample #{idx + 1}
                           </div>
-                          <div style={{ marginBottom: 4 }}>
-                            <strong>Input:</strong>{" "}
-                            <code
+                          <div style={{ marginBottom: 6 }}>
+                            <strong>Input:</strong>
+                            <pre
                               style={{
+                                margin: "4px 0 0",
                                 backgroundColor: "#f1f5f9",
-                                padding: "2px 6px",
+                                padding: "6px 8px",
                                 borderRadius: 4,
+                                fontFamily: "monospace",
+                                fontSize: 12,
+                                whiteSpace: "pre-wrap",
+                                wordBreak: "break-word",
                               }}
                             >
                               {tc.input || "(empty)"}
-                            </code>
+                            </pre>
                           </div>
                           {tc.expected_output !== undefined && (
                             <div>
-                              <strong>Expected Output:</strong>{" "}
-                              <code
+                              <strong>Expected Output:</strong>
+                              <pre
                                 style={{
+                                  margin: "4px 0 0",
                                   backgroundColor: "#f1f5f9",
-                                  padding: "2px 6px",
+                                  padding: "6px 8px",
                                   borderRadius: 4,
+                                  fontFamily: "monospace",
+                                  fontSize: 12,
+                                  whiteSpace: "pre-wrap",
+                                  wordBreak: "break-word",
                                 }}
                               >
                                 {tc.expected_output}
-                              </code>
+                              </pre>
                             </div>
                           )}
                         </div>

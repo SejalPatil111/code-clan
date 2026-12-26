@@ -898,14 +898,23 @@ export default function ExecutionResultsPanel({
                             <StatusBadge status={pr.status} />
                           </div>
                           <div style={{ fontFamily: "var(--font-mono)", fontSize: 10.5 }}>
-                            <div>
-                              <strong>Input:</strong> {pr.input || "(empty)"}
+                            <div style={{ marginBottom: 4 }}>
+                              <strong>Input:</strong>
+                              <pre style={{ margin: "2px 0 0", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                                {pr.input || "(empty)"}
+                              </pre>
+                            </div>
+                            <div style={{ marginBottom: 4 }}>
+                              <strong>Expected:</strong>
+                              <pre style={{ margin: "2px 0 0", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                                {pr.expected_output ?? "(empty)"}
+                              </pre>
                             </div>
                             <div>
-                              <strong>Expected:</strong> {pr.expected_output ?? "(empty)"}
-                            </div>
-                            <div>
-                              <strong>Actual:</strong> {pr.actual_output ?? "(none)"}
+                              <strong>Actual:</strong>
+                              <pre style={{ margin: "2px 0 0", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                                {pr.actual_output ?? "(none)"}
+                              </pre>
                             </div>
                           </div>
                         </div>

@@ -3314,9 +3314,18 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                               <StatusBadge status={pr.status} />
                             </div>
                             <div style={{ fontFamily: "monospace" }}>
-                              <div><strong>Input:</strong> {pr.input || "(empty)"}</div>
-                              <div><strong>Expected:</strong> {pr.expected_output}</div>
-                              <div><strong>Actual:</strong> {pr.actual_output ?? "(none)"}</div>
+                              <div style={{ marginBottom: 4 }}>
+                                <strong>Input:</strong>
+                                <pre style={{ margin: "2px 0 0", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{pr.input || "(empty)"}</pre>
+                              </div>
+                              <div style={{ marginBottom: 4 }}>
+                                <strong>Expected:</strong>
+                                <pre style={{ margin: "2px 0 0", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{pr.expected_output}</pre>
+                              </div>
+                              <div>
+                                <strong>Actual:</strong>
+                                <pre style={{ margin: "2px 0 0", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{pr.actual_output ?? "(none)"}</pre>
+                              </div>
                             </div>
                           </div>
                         ))}
@@ -4287,11 +4296,12 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
 
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
                       <div className="form-group">
-                        <label className="form-label">Public Sample Test Input *</label>
-                        <input
-                          type="text"
+                        <label className="form-label">Public Sample Test Input * (multi-line supported)</label>
+                        <textarea
                           className="form-input"
-                          placeholder="e.g. 5 10"
+                          rows={3}
+                          style={{ fontFamily: "monospace", resize: "vertical" }}
+                          placeholder={"e.g.\n5\n10 20 5 30 15"}
                           required
                           value={newProblem.sample_input}
                           onChange={(e) => setNewProblem({ ...newProblem, sample_input: e.target.value })}
@@ -4299,11 +4309,12 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                       </div>
 
                       <div className="form-group">
-                        <label className="form-label">Public Sample Test Expected Output *</label>
-                        <input
-                          type="text"
+                        <label className="form-label">Public Sample Test Expected Output * (multi-line supported)</label>
+                        <textarea
                           className="form-input"
-                          placeholder="e.g. 15"
+                          rows={3}
+                          style={{ fontFamily: "monospace", resize: "vertical" }}
+                          placeholder={"e.g.\nLargest: 30\nSmallest: 5"}
                           required
                           value={newProblem.sample_output}
                           onChange={(e) => setNewProblem({ ...newProblem, sample_output: e.target.value })}
@@ -4313,22 +4324,24 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
 
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
                       <div className="form-group">
-                        <label className="form-label">Hidden Grading Test Input (Optional)</label>
-                        <input
-                          type="text"
+                        <label className="form-label">Hidden Grading Test Input (Optional, multi-line supported)</label>
+                        <textarea
                           className="form-input"
-                          placeholder="e.g. 100 250 (never shown to students)"
+                          rows={3}
+                          style={{ fontFamily: "monospace", resize: "vertical" }}
+                          placeholder={"e.g.\n3\n100 250 50 (never shown to students)"}
                           value={newProblem.hidden_input || ""}
                           onChange={(e) => setNewProblem({ ...newProblem, hidden_input: e.target.value })}
                         />
                       </div>
 
                       <div className="form-group">
-                        <label className="form-label">Hidden Grading Expected Output (Optional)</label>
-                        <input
-                          type="text"
+                        <label className="form-label">Hidden Grading Expected Output (Optional, multi-line supported)</label>
+                        <textarea
                           className="form-input"
-                          placeholder="e.g. 350"
+                          rows={3}
+                          style={{ fontFamily: "monospace", resize: "vertical" }}
+                          placeholder={"e.g.\nLargest: 250\nSmallest: 50"}
                           value={newProblem.hidden_output || ""}
                           onChange={(e) => setNewProblem({ ...newProblem, hidden_output: e.target.value })}
                         />
@@ -5628,22 +5641,24 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
 
                           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 14 }}>
                             <div className="form-group" style={{ marginBottom: 0 }}>
-                              <label className="form-label" style={{ fontSize: 13 }}>Sample Test Input *</label>
-                              <input
-                                type="text"
+                              <label className="form-label" style={{ fontSize: 13 }}>Sample Test Input * (multi-line supported)</label>
+                              <textarea
                                 className="form-input"
-                                placeholder="e.g. 5 10"
+                                rows={3}
+                                style={{ fontFamily: "monospace", resize: "vertical" }}
+                                placeholder={"e.g.\n5\n10 20 5 30 15"}
                                 value={newTestCustomProblem.sample_input}
                                 onChange={(e) => setNewTestCustomProblem({ ...newTestCustomProblem, sample_input: e.target.value })}
                               />
                             </div>
 
                             <div className="form-group" style={{ marginBottom: 0 }}>
-                              <label className="form-label" style={{ fontSize: 13 }}>Sample Test Expected Output *</label>
-                              <input
-                                type="text"
+                              <label className="form-label" style={{ fontSize: 13 }}>Sample Test Expected Output * (multi-line supported)</label>
+                              <textarea
                                 className="form-input"
-                                placeholder="e.g. 15"
+                                rows={3}
+                                style={{ fontFamily: "monospace", resize: "vertical" }}
+                                placeholder={"e.g.\nLargest: 30\nSmallest: 5"}
                                 value={newTestCustomProblem.sample_output}
                                 onChange={(e) => setNewTestCustomProblem({ ...newTestCustomProblem, sample_output: e.target.value })}
                               />
@@ -5652,22 +5667,24 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
 
                           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 14 }}>
                             <div className="form-group" style={{ marginBottom: 0 }}>
-                              <label className="form-label" style={{ fontSize: 13 }}>Hidden Test Input (Optional)</label>
-                              <input
-                                type="text"
+                              <label className="form-label" style={{ fontSize: 13 }}>Hidden Test Input (Optional, multi-line supported)</label>
+                              <textarea
                                 className="form-input"
-                                placeholder="e.g. 100 250"
+                                rows={3}
+                                style={{ fontFamily: "monospace", resize: "vertical" }}
+                                placeholder={"e.g.\n3\n100 250 50"}
                                 value={newTestCustomProblem.hidden_input}
                                 onChange={(e) => setNewTestCustomProblem({ ...newTestCustomProblem, hidden_input: e.target.value })}
                               />
                             </div>
 
                             <div className="form-group" style={{ marginBottom: 0 }}>
-                              <label className="form-label" style={{ fontSize: 13 }}>Hidden Expected Output (Optional)</label>
-                              <input
-                                type="text"
+                              <label className="form-label" style={{ fontSize: 13 }}>Hidden Expected Output (Optional, multi-line supported)</label>
+                              <textarea
                                 className="form-input"
-                                placeholder="e.g. 350"
+                                rows={3}
+                                style={{ fontFamily: "monospace", resize: "vertical" }}
+                                placeholder={"e.g.\nLargest: 250\nSmallest: 50"}
                                 value={newTestCustomProblem.hidden_output}
                                 onChange={(e) => setNewTestCustomProblem({ ...newTestCustomProblem, hidden_output: e.target.value })}
                               />
