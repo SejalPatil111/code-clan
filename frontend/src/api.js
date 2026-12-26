@@ -94,6 +94,24 @@ function withQuery(path, params) {
 // AUTH
 // =========================================================
 
+// Keycloak single sign-on (browser navigations, not fetch calls).
+export const ssoLoginUrl = `${API_BASE}/auth/sso/login`;
+export const ssoLogoutUrl = `${API_BASE}/auth/sso/logout`;
+const SSO_KEY = "codeclan_sso_enabled";
+
+export function fetchSsoConfig() {
+  return request("/auth/sso/config", { errorMessage: "Could not load login options", suppressAuthRedirect: true }).then(
+    (cfg) => {
+      sessionStorage.setItem(SSO_KEY, cfg.sso_enabled ? "1" : "0");
+      return cfg;
+    },
+  );
+}
+
+export function isSsoEnabled() {
+  return sessionStorage.getItem(SSO_KEY) === "1";
+}
+
 export function login(email, password) {
   return request("/auth/login", { method: "POST", body: { email, password }, errorMessage: "Login failed" });
 }

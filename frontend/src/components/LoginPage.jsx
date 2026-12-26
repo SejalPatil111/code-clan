@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { GraduationCap, BookOpen, LogIn, UserPlus, KeyRound } from "lucide-react";
-import { login, register, resetPassword } from "../api";
+import { fetchSsoConfig, login, register, resetPassword, ssoLoginUrl } from "../api";
 import "./dashboard.css";
 
 export default function LoginPage({ onAuthenticated }) {
@@ -13,8 +13,29 @@ export default function LoginPage({ onAuthenticated }) {
     invite_code: "",
     reset_code: "",
   });
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(() => new URLSearchParams(window.location.search).get("sso_error"));
   const [isLoading, setIsLoading] = useState(false);
+  const [sso, setSso] = useState({ loaded: false, sso_enabled: false, local_auth_enabled: true });
+
+  useEffect(() => {
+    fetchSsoConfig()
+      .then((cfg) => setSso({ loaded: true, ...cfg }))
+      .catch(() => setSso((s) => ({ ...s, loaded: true })));
+    if (new URLSearchParams(window.location.search).has("sso_error")) {
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+  }, []);
+
+  const ssoOnly = sso.sso_enabled && !sso.local_auth_enabled;
+  const ssoButton = (
+    <a
+      href={ssoLoginUrl}
+      className="btn btn-primary"
+      style={{ width: "100%", padding: 12, display: "flex", justifyContent: "center", gap: 8, textDecoration: "none" }}
+    >
+      <LogIn size={16} /> Sign in with SSO
+    </a>
+  );
 
   const update = (field) => (e) => setForm({ ...form, [field]: e.target.value });
 
@@ -122,6 +143,20 @@ export default function LoginPage({ onAuthenticated }) {
 
       <section className="auth-form-wrap">
         <div className="auth-card">
+          {ssoOnly ? (
+            <>
+              <h2>Welcome</h2>
+              <p style={{ color: "var(--text-muted)", fontSize: 14 }}>
+                Sign in with your institution account to open your dashboard.
+              </p>
+              {error && <div className="auth-error">{error}</div>}
+              {ssoButton}
+            </>
+          ) : (
+            <>
+          {sso.sso_enabled && (
+            <div style={{ marginBottom: 16 }}>{ssoButton}</div>
+          )}
           <h2>{heading}</h2>
           <p style={{ color: "var(--text-muted)", fontSize: 14 }}>{subtitle}</p>
 
@@ -258,6 +293,8 @@ export default function LoginPage({ onAuthenticated }) {
               </button>{" "}
               tab.
             </p>
+          )}
+            </>
           )}
         </div>
       </section>

@@ -174,6 +174,12 @@ services:
       GRADER_INTERNAL_TOKEN: ${GRADER_INTERNAL_TOKEN:?Set GRADER_INTERNAL_TOKEN in Coolify Environment Variables}
       TOKEN_TTL_SECONDS: ${TOKEN_TTL_SECONDS:-28800}
       CORS_ORIGINS: ${CORS_ORIGINS:?Set explicit https:// CORS_ORIGINS in Coolify Environment Variables}
+      # Keycloak SSO (leave KEYCLOAK_ISSUER empty to keep local email/password login)
+      KEYCLOAK_ISSUER: ${KEYCLOAK_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-codeclan}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      PUBLIC_APP_URL: ${PUBLIC_APP_URL:-http://localhost:5173}
+      LOCAL_AUTH_ENABLED: ${LOCAL_AUTH_ENABLED:-}
       ALLOW_PRIVATE_LAN_HTTP: ${ALLOW_PRIVATE_LAN_HTTP:-false}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       APP_PUBLIC_URL: ${APP_PUBLIC_URL:-https://${DOMAIN:-localhost}}

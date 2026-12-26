@@ -214,6 +214,9 @@ from app.services.backup_scheduler import start_backup_scheduler, stop_backup_sc
 from app.services.leaderboard_seasons import start_season_scheduler, stop_season_scheduler
 
 app.include_router(_admin_users_router.router)
+from app.routers import sso as _sso_router
+from app import oidc as _oidc
+app.include_router(_sso_router.router)
 app.include_router(_data_mgmt_router.router)
 app.include_router(_integrations_router.router)
 app.include_router(_clan_mgmt_router.router)
@@ -392,10 +395,19 @@ def _normalize_email(email: str) -> str:
     return email.strip().lower()
 
 
+def _require_local_auth() -> None:
+    """Local email/password auth is disabled when Keycloak SSO is the only login method."""
+    if not _oidc.local_auth_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Password login is disabled. Please sign in with single sign-on.",
+        )
+
+
 @app.post("/auth/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED, tags=["Auth"])
 def register(payload: RegisterRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     """
-    Public self-registration. ALWAYS creates a Student.
+    Public self-registration. ALWAYS creates a Student. (Disabled when SSO-only.)
 
     * A user-supplied privileged role (teacher/admin/anything but student) is rejected.
     * An existing account that already has a password can never be modified here.
@@ -403,6 +415,7 @@ def register(payload: RegisterRequest, request: Request, response: Response, db:
       only be activated with the one-time invite code issued by an authorized teacher/admin.
       Its role is never taken from the request.
     """
+    _require_local_auth()
     if payload.role is not None and payload.role.strip().lower() != "student":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -471,6 +484,7 @@ def login(payload: LoginRequest, request: Request, response: Response, db: Sessi
     (per IP+email and per email). Unknown email, wrong password and not-yet-activated accounts all
     return the same 401 and take comparable time, so the endpoint can't be used to find accounts.
     """
+    _require_local_auth()
     email = _normalize_email(payload.email)
     ip = client_ip(request)
     pair_key = f"{ip}|{email}"
@@ -570,6 +584,7 @@ def logout_all_sessions(
 @app.post("/auth/reset-password", response_model=AuthResponse, tags=["Auth"])
 def reset_password(payload: ResetPasswordRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     """Complete a password reset with a one-time code issued by a teacher/admin (or the operator CLI)."""
+    _require_local_auth()
     ip = client_ip(request)
     email = _normalize_email(payload.email)
     key = f"reset:{ip}|{email}"

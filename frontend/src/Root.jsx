@@ -5,6 +5,8 @@ import {
   clearSession,
   fetchMe,
   getStoredSession,
+  isSsoEnabled,
+  ssoLogoutUrl,
   logoutSession,
   setUnauthorizedHandler,
   storeSession,
@@ -19,8 +21,13 @@ export default function Root() {
   const [checking, setChecking] = useState(true);
 
   const logout = useCallback(() => {
-    logoutSession().catch(() => {});
     clearSession();
+    if (isSsoEnabled()) {
+      // Clears Code Clan cookies and ends the Keycloak session, then returns here.
+      window.location.assign(ssoLogoutUrl);
+      return;
+    }
+    logoutSession().catch(() => {});
     setSession(null);
   }, []);
 
