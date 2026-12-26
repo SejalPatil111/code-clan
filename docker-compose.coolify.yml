@@ -49,6 +49,7 @@ services:
 
   redis:
     image: redis:7-alpine
+    user: "999:999"
     restart: always
     command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
     volumes:
@@ -58,10 +59,6 @@ services:
     read_only: true
     cap_drop:
       - ALL
-    cap_add:
-      - CHOWN
-      - SETUID
-      - SETGID
     security_opt:
       - no-new-privileges:true
     deploy:
