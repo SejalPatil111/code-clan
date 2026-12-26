@@ -14,7 +14,7 @@ import zipfile
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import desc, func, inspect, text
+from sqlalchemy import desc, func, inspect, or_, text
 from sqlalchemy.orm import Session
 
 from app.auth import (
@@ -1289,7 +1289,7 @@ def list_problems(
     topic: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     skip: int = Query(0, ge=0),
-    limit: int = Query(50, ge=1, le=100),
+    limit: int = Query(200, ge=1, le=1000),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -1299,13 +1299,20 @@ def list_problems(
     if topic:
         query = query.filter(Problem.topic.ilike(f"%{topic}%"))
     if search:
-        query = query.filter(Problem.title.ilike(f"%{search}%"))
+        pattern = f"%{search}%"
+        query = query.filter(
+            or_(
+                Problem.title.ilike(pattern),
+                Problem.topic.ilike(pattern),
+                Problem.description.ilike(pattern),
+            )
+        )
     if not _is_staff(current_user):
         hidden_ids = _hidden_problem_ids_for_student(db, current_user)
         if hidden_ids:
             query = query.filter(~Problem.id.in_(hidden_ids))
 
-    problems = query.order_by(Problem.id.asc()).offset(skip).limit(limit).all()
+    problems = query.order_by(Problem.id.desc()).offset(skip).limit(limit).all()
     return [_build_public_problem_response(p) for p in problems]
 
 

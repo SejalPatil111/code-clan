@@ -185,7 +185,13 @@ export function issueUserResetCode(userId) {
 
 export function fetchProblems(filters = {}) {
   return request(
-    withQuery("/problems", { difficulty: filters.difficulty, topic: filters.topic, search: filters.search }),
+    withQuery("/problems", {
+      difficulty: filters.difficulty,
+      topic: filters.topic,
+      search: filters.search,
+      skip: filters.skip,
+      limit: filters.limit ?? 500,
+    }),
     { errorMessage: "Failed to fetch problems" }
   );
 }
