@@ -1,0 +1,336 @@
+# =============================================================================
+# CodeClan Production Deployment Compose for Coolify (Linux Host with gVisor `runsc`)
+#
+# Tailored for Coolify's Docker Compose engine:
+#   1. No `deploy.replicas` (Coolify assigns a unique `container_name` per service).
+#   2. No bundled `caddy` or host `ports:` bindings (Coolify's Traefik terminates
+#      HTTPS and routes your domain directly to `frontend:8080`).
+#   3. Full production security preserved: mandatory gVisor (`runsc`), Docker
+#      Socket Policy Proxy, internal `backend_net` & `docker_proxy_net`,
+#      read-only rootfs, dropped capabilities, resource limits, and healthchecks.
+#
+# Coolify Setup:
+#   - General -> Docker Compose Location: /docker-compose.coolify.yml
+#   - Domains -> assign https://<your-domain> to service `frontend` (port 8080)
+#   - Host SSH (once): sudo bash scripts/install-gvisor-linux.sh
+# =============================================================================
+
+services:
+  mysql:
+    image: mysql:8.4
+    restart: always
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-codeclan}
+      MYSQL_USER: ${MYSQL_USER:-codeclan_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in Coolify Environment Variables}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in Coolify Environment Variables}
+      TZ: ${TZ:-UTC}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --max-connections=200
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - backend_net
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql -h 127.0.0.1 -u \"$$MYSQL_USER\" -e 'SELECT 1' \"$$MYSQL_DATABASE\" > /dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+
+  redis:
+    image: redis:7-alpine
+    restart: always
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redis_data:/data
+    networks:
+      - backend_net
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 384M
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  sandbox:
+    build:
+      context: ./backend/sandbox
+    image: codeclan-sandbox:latest
+    command: ["/bin/true"]
+    restart: "no"
+    networks:
+      - backend_net
+
+  docker-socket-proxy:
+    build:
+      context: ./backend/policy_proxy
+    image: codeclan-policy-proxy:latest
+    restart: always
+    group_add:
+      - "0"
+    environment:
+      DOCKER_SOCK_PATH: /var/run/docker.sock
+      PROXY_LISTEN_HOST: "0.0.0.0"
+      PROXY_LISTEN_PORT: "2375"
+      PROXY_ALLOWED_RUNTIMES: "runsc"
+      PROXY_ALLOWED_IMAGES: "codeclan-sandbox:latest,codeclan-env-*"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - docker_proxy_net
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+
+  grader:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.grader
+    restart: always
+    environment:
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER:-codeclan_user}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE:-codeclan}?charset=utf8mb4
+      GRADER_INTERNAL_TOKEN: ${GRADER_INTERNAL_TOKEN:?Set GRADER_INTERNAL_TOKEN in Coolify Environment Variables}
+      SQL_ECHO: "false"
+      DB_POOL_SIZE: ${GRADER_DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${GRADER_DB_MAX_OVERFLOW:-5}
+      DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-30}
+      DB_CONNECT_RETRIES: ${DB_CONNECT_RETRIES:-15}
+      DB_CONNECT_DELAY_SECONDS: ${DB_CONNECT_DELAY_SECONDS:-3}
+      DOCKER_HOST: tcp://docker-socket-proxy:2375
+      EXECUTION_ENV: "production"
+      SANDBOX_RUNTIME: "runsc"
+      SANDBOX_REQUIRE_GVISOR: "true"
+      SANDBOX_ALLOW_DEV_FALLBACK: "false"
+      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-codeclan-sandbox:latest}
+      SANDBOX_RUN_TIMEOUT: ${SANDBOX_RUN_TIMEOUT:-3.0}
+      SANDBOX_COMPILE_TIMEOUT: ${SANDBOX_COMPILE_TIMEOUT:-10.0}
+      SANDBOX_MEMORY_MB: ${SANDBOX_MEMORY_MB:-256}
+      SANDBOX_CPUS: ${SANDBOX_CPUS:-0.5}
+      SANDBOX_PIDS_LIMIT: ${SANDBOX_PIDS_LIMIT:-64}
+      SANDBOX_NOFILE_LIMIT: ${SANDBOX_NOFILE_LIMIT:-64}
+      SANDBOX_FSIZE_MB: ${SANDBOX_FSIZE_MB:-16}
+      GRADER_POLL_INTERVAL: ${GRADER_POLL_INTERVAL:-1.0}
+      GRADER_INTERNAL_PORT: "8090"
+    networks:
+      - backend_net
+      - docker_proxy_net
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      mysql:
+        condition: service_healthy
+      sandbox:
+        condition: service_completed_successfully
+      docker-socket-proxy:
+        condition: service_started
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+
+  backend:
+    build:
+      context: ./backend
+    restart: always
+    command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+    environment:
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER:-codeclan_user}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE:-codeclan}?charset=utf8mb4
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in Coolify Environment Variables}
+      GRADER_INTERNAL_TOKEN: ${GRADER_INTERNAL_TOKEN:?Set GRADER_INTERNAL_TOKEN in Coolify Environment Variables}
+      TOKEN_TTL_SECONDS: ${TOKEN_TTL_SECONDS:-28800}
+      CORS_ORIGINS: ${CORS_ORIGINS:?Set explicit https:// CORS_ORIGINS in Coolify Environment Variables}
+      ALLOW_PRIVATE_LAN_HTTP: ${ALLOW_PRIVATE_LAN_HTTP:-false}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-https://${DOMAIN:-localhost}}
+      TRUST_PROXY_HEADERS: "true"
+      SQL_ECHO: "false"
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-10}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-15}
+      DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-30}
+      DB_CONNECT_RETRIES: ${DB_CONNECT_RETRIES:-15}
+      DB_CONNECT_DELAY_SECONDS: ${DB_CONNECT_DELAY_SECONDS:-3}
+      EXECUTION_ENV: "production"
+      GRADER_URL: http://grader:8090
+      INLINE_GRADING_FALLBACK: "false"
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REPORT_STORAGE_DIR: /var/lib/codeclan/reports
+      REPORT_JOB_TTL_SECONDS: ${REPORT_JOB_TTL_SECONDS:-1800}
+      BACKUP_DIR: /backups
+      BACKUP_RETENTION_DAILY: ${BACKUP_RETENTION_DAILY:-7}
+      BACKUP_RETENTION_WEEKLY: ${BACKUP_RETENTION_WEEKLY:-4}
+      BACKUP_RETENTION_MONTHLY: ${BACKUP_RETENTION_MONTHLY:-3}
+      REQUIRE_RESTORE_TEST_FOR_PURGE: ${REQUIRE_RESTORE_TEST_FOR_PURGE:-true}
+      BACKUP_RESTORE_USER: ${BACKUP_RESTORE_USER:-codeclan_restore_tester}
+      BACKUP_RESTORE_PASSWORD: ${BACKUP_RESTORE_PASSWORD:-}
+      BACKUP_SCHEDULER_ENABLED: ${BACKUP_SCHEDULER_ENABLED:-true}
+      BACKUP_SCHEDULE_TIMEZONE: ${BACKUP_SCHEDULE_TIMEZONE:-Asia/Kolkata}
+      BACKUP_SCHEDULE_HOUR: ${BACKUP_SCHEDULE_HOUR:-2}
+      BACKUP_SCHEDULE_MINUTE: ${BACKUP_SCHEDULE_MINUTE:-0}
+      BACKUP_RESTORE_TEST_INTERVAL_DAYS: ${BACKUP_RESTORE_TEST_INTERVAL_DAYS:-1}
+      BACKUP_OFFSITE_TYPE: ${BACKUP_OFFSITE_TYPE:-none}
+      BACKUP_OFFSITE_DIR: ${BACKUP_OFFSITE_DIR:-}
+      BACKUP_S3_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
+      BACKUP_S3_REGION: ${BACKUP_S3_REGION:-us-east-1}
+      BACKUP_S3_PREFIX: ${BACKUP_S3_PREFIX:-codeclan-backups}
+      BACKUP_S3_ACCESS_KEY: ${BACKUP_S3_ACCESS_KEY:-}
+      BACKUP_S3_SECRET_KEY: ${BACKUP_S3_SECRET_KEY:-}
+      BACKUP_REMOTE_SYNC_CMD: ${BACKUP_REMOTE_SYNC_CMD:-}
+      BACKUP_REMOTE_VERIFY_CMD: ${BACKUP_REMOTE_VERIFY_CMD:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-CodeClan <no-reply@codeclan.local>}
+      SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
+      SMTP_USE_SSL: ${SMTP_USE_SSL:-false}
+    volumes:
+      - report_tmp:/var/lib/codeclan/reports
+      - codeclan_backups:/backups
+    networks:
+      - frontend_net
+      - backend_net
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      grader:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1536M
+
+  report-worker:
+    build:
+      context: ./backend
+    restart: always
+    command: ["python", "-m", "app.services.report_worker"]
+    environment:
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER:-codeclan_user}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE:-codeclan}?charset=utf8mb4
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in Coolify Environment Variables}
+      EXECUTION_ENV: "production"
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REPORT_STORAGE_DIR: /var/lib/codeclan/reports
+      REPORT_JOB_TTL_SECONDS: ${REPORT_JOB_TTL_SECONDS:-1800}
+      SQL_ECHO: "false"
+      DB_POOL_SIZE: ${REPORT_DB_POOL_SIZE:-3}
+      DB_MAX_OVERFLOW: ${REPORT_DB_MAX_OVERFLOW:-5}
+      DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-30}
+    volumes:
+      - report_tmp:/var/lib/codeclan/reports
+      - codeclan_backups:/backups
+    networks:
+      - backend_net
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, redis; redis.Redis.from_url(os.environ['REDIS_URL'], socket_connect_timeout=3).ping()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768M
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.prod
+      args:
+        VITE_API_BASE_URL: /api
+    restart: always
+    expose:
+      - "8080"
+    networks:
+      - frontend_net
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      backend:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+
+networks:
+  frontend_net:
+    driver: bridge
+  backend_net:
+    driver: bridge
+    internal: true
+  docker_proxy_net:
+    driver: bridge
+    internal: true
+
+volumes:
+  mysql_data:
+  redis_data:
+  report_tmp:
+  codeclan_backups:
+    name: codeclan_backups
