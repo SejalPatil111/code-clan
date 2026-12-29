@@ -229,8 +229,15 @@
 
 .stat-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
   gap: 16px;
+}
+
+.stat-grid > *,
+.dash-grid-2 > *,
+.tool-grid > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .stat-card {
@@ -310,7 +317,7 @@
 
 .tool-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
   gap: 12px;
 }
 

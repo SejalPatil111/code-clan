@@ -4099,7 +4099,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                   )}
 
                   <form onSubmit={handleCreateProblemSubmit}>
-                    <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr", gap: 16 }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: 16 }}>
                       <div className="form-group">
                         <label className="form-label">Problem Title *</label>
                         <input
@@ -4163,7 +4163,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                       <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 10, color: "var(--text-main)" }}>
                         Execution Environment & Automated Grading Strategy
                       </div>
-                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 14 }}>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))", gap: 14 }}>
                         <div className="form-group" style={{ marginBottom: 0 }}>
                           <label className="form-label">Execution Environment *</label>
                           <select
@@ -4232,7 +4232,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                       )}
 
                       {newProblem.evaluation_type === "ml_metrics" && (
-                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginTop: 12 }}>
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: 12, marginTop: 12 }}>
                           <div>
                             <label className="form-label">ML Evaluation Metric</label>
                             <select
@@ -4302,7 +4302,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                       )}
 
                       {/* OPTIONAL DATASET ATTACHMENT */}
-                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 2fr", gap: 12, marginTop: 12 }}>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: 12, marginTop: 12 }}>
                         <div>
                           <label className="form-label">Dataset Filename (/work/data/)</label>
                           <input
@@ -4337,7 +4337,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                       </div>
                     </div>
 
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: 16 }}>
                       <div className="form-group">
                         <label className="form-label">Public Sample Test Input *</label>
                         <textarea
@@ -4365,7 +4365,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                       </div>
                     </div>
 
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: 16 }}>
                       <div className="form-group">
                         <label className="form-label">Hidden Grading Test Input (Optional)</label>
                         <textarea
@@ -4476,7 +4476,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                       )}
 
                       <form onSubmit={handleCreateAssignmentSubmit}>
-                        <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr", gap: 16 }}>
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: 16 }}>
                           <div className="form-group">
                             <label className="form-label">Assignment Title *</label>
                             <input
@@ -4701,7 +4701,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                       )}
 
                       <form onSubmit={handleCreatePracticalSubmit}>
-                        <div style={{ display: "grid", gridTemplateColumns: "110px 2fr 1.5fr", gap: 16 }}>
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))", gap: 16 }}>
                           <div className="form-group">
                             <label className="form-label">Practical # *</label>
                             <input
@@ -4740,7 +4740,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                           </div>
                         </div>
 
-                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr 1fr", gap: 14 }}>
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 170px), 1fr))", gap: 14 }}>
                           <div className="form-group">
                             <label className="form-label">Subject Code (Optional)</label>
                             <input
@@ -4796,7 +4796,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                           </div>
                         </div>
 
-                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: 16 }}>
                           <div className="form-group">
                             <label className="form-label">Practical Description</label>
                             <textarea
@@ -4929,7 +4929,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                           )}
                         </div>
 
-                        <div style={{ display: "grid", gridTemplateColumns: "1fr 2fr", gap: 16, marginBottom: 16 }}>
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))", gap: 16, marginBottom: 16 }}>
                           <div>
                             <label className="form-label">Update Submission Deadline (Optional)</label>
                             <input
@@ -5076,7 +5076,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                           </div>
 
                           <form onSubmit={handleEvaluatePracticalStudentSubmit}>
-                            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 2fr", gap: 14 }}>
+                            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))", gap: 14 }}>
                               <div>
                                 <label className="form-label">Status</label>
                                 <select
@@ -5461,7 +5461,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                   )}
 
                   <form onSubmit={handleCreateTestSubmit}>
-                    <div style={{ display: "grid", gridTemplateColumns: "3fr 1fr", gap: 16 }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))", gap: 16 }}>
                       <div className="form-group">
                         <label className="form-label">Coding Test Title *</label>
                         <input
@@ -5590,7 +5590,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                             </span>
                           </div>
 
-                          <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr", gap: 16, marginBottom: 14 }}>
+                          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))", gap: 16, marginBottom: 14 }}>
                             <div>
                               <label className="form-label" style={{ fontSize: 13 }}>Problem Title *</label>
                               <input
@@ -5636,7 +5636,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                             />
                           </div>
 
-                          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 14 }}>
+                          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: 16, marginBottom: 14 }}>
                             <div className="form-group" style={{ marginBottom: 0 }}>
                               <label className="form-label" style={{ fontSize: 13 }}>Public Sample Test Input *</label>
                               <textarea
@@ -5662,7 +5662,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                             </div>
                           </div>
 
-                          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 14 }}>
+                          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: 16, marginBottom: 14 }}>
                             <div className="form-group" style={{ marginBottom: 0 }}>
                               <label className="form-label" style={{ fontSize: 13 }}>Hidden Grading Test Input (Optional)</label>
                               <textarea

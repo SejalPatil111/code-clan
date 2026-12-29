@@ -345,7 +345,7 @@ export default function ActivityEditModal({ kind, item, allProblems = [], allStu
 
           {kind === "problem" && (
             <>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 120px", gap: 10 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 160px), 1fr))", gap: 10 }}>
                 <div>
                   <label className="form-label">Difficulty</label>
                   <select className="form-select" value={form.difficulty} onChange={(e) => setForm({ ...form, difficulty: e.target.value })}>
@@ -367,7 +367,7 @@ export default function ActivityEditModal({ kind, item, allProblems = [], allStu
                 <label className="form-label">Description</label>
                 <textarea className="form-input" rows={4} required value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
               </div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: 10 }}>
                 <div>
                   <label className="form-label">Input Format</label>
                   <textarea className="form-input" rows={2} value={form.input_format} onChange={(e) => setForm({ ...form, input_format: e.target.value })} />
@@ -393,7 +393,7 @@ export default function ActivityEditModal({ kind, item, allProblems = [], allStu
               ) : testCasesLoaded ? (
                 <div style={{ borderTop: "1px solid var(--border-light)", paddingTop: 12, marginTop: 4 }}>
                   <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 10 }}>Test Cases</div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 10 }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: 10, marginBottom: 10 }}>
                     <div>
                       <label className="form-label">Public Sample Test Input *</label>
                       <textarea
@@ -417,7 +417,7 @@ export default function ActivityEditModal({ kind, item, allProblems = [], allStu
                       />
                     </div>
                   </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: 10, marginBottom: 12 }}>
                     <div>
                       <label className="form-label">Hidden Grading Test Input (Optional)</label>
                       <textarea
@@ -455,7 +455,7 @@ export default function ActivityEditModal({ kind, item, allProblems = [], allStu
                 <label className="form-label">Description / Instructions</label>
                 <textarea className="form-input" rows={3} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
               </div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: 10 }}>
                 <div>
                   <label className="form-label">Start Date</label>
                   <input type="datetime-local" className="form-input" value={form.start_date} onChange={(e) => setForm({ ...form, start_date: e.target.value })} />
@@ -502,7 +502,7 @@ export default function ActivityEditModal({ kind, item, allProblems = [], allStu
                 <label className="form-label">Description / Instructions</label>
                 <textarea className="form-input" rows={3} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
               </div>
-              <div style={{ display: "grid", gridTemplateColumns: "120px 1fr 1fr", gap: 10 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 160px), 1fr))", gap: 10 }}>
                 <div>
                   <label className="form-label">Duration (min)</label>
                   <input type="number" min="5" max="360" className="form-input" value={form.duration} onChange={(e) => setForm({ ...form, duration: e.target.value })} />
