@@ -68,6 +68,8 @@ import ActivityDeleteModal from "./components/ActivityDeleteModal";
 import ProctoringSummaryModal from "./components/ProctoringSummaryModal";
 import PenaltySettingsPanel from "./components/PenaltySettingsPanel";
 import ProblemSearchSelector from "./components/ProblemSearchSelector";
+import AdditionalTestCasesEditor from "./components/AdditionalTestCasesEditor";
+import { validateOptionalTestCases } from "./components/testCaseHelpers";
 import RollNumberAssignmentSelector from "./components/RollNumberAssignmentSelector";
 import { defaultPenaltyForm, normalizePenaltyForApi } from "./components/penaltyHelpers";
 
@@ -271,10 +273,6 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
   const [manageTypeFilter, setManageTypeFilter] = useState("all"); // 'all' | 'coding_tests' | 'assignments' | 'practicals' | 'problems'
   const [manageDateFilter, setManageDateFilter] = useState("");
 
-  // Optional fields toggle for simplified problem creation
-  const [showOptionalProblemFields, setShowOptionalProblemFields] = useState(false);
-  const [showOptionalTestProblemFields, setShowOptionalTestProblemFields] = useState(false);
-
   // Coding Tests & Leaderboard state
   const [codingTests, setCodingTests] = useState([]);
   const [, setLeaderboard] = useState([]);
@@ -310,6 +308,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
     sample_output: "",
     hidden_input: "",
     hidden_output: "",
+    additional_test_cases: [],
   });
   const [isSubmittingProblem, setIsSubmittingProblem] = useState(false);
   const [formMsg, setFormMsg] = useState(null);
@@ -366,6 +365,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
     sample_output: "",
     hidden_input: "",
     hidden_output: "",
+    additional_test_cases: [],
   });
   const [showAddCustomQuestion, setShowAddCustomQuestion] = useState(false);
   const [isSubmittingTest, setIsSubmittingTest] = useState(false);
@@ -886,6 +886,17 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
   const handleCreateProblemSubmit = async (e) => {
     e.preventDefault();
     setFormMsg(null);
+
+    const optionalErr = validateOptionalTestCases({
+      hiddenInput: newProblem.hidden_input,
+      hiddenOutput: newProblem.hidden_output,
+      additionalTestCases: newProblem.additional_test_cases,
+    });
+    if (optionalErr) {
+      setFormMsg({ type: "error", text: optionalErr });
+      return;
+    }
+
     setIsSubmittingProblem(true);
 
     const activeUserId = currentUser.id;
@@ -905,6 +916,11 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
           is_hidden: true,
         });
       }
+      const additionalTestCases = (newProblem.additional_test_cases || []).map((tc) => ({
+        input: tc.input || "",
+        expected_output: tc.expected_output || "",
+        is_hidden: Boolean(tc.is_hidden),
+      }));
 
       const evalConfig = {};
       if (newProblem.evaluation_type === "numeric_tolerance") {
@@ -949,6 +965,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
         evaluation_config: Object.keys(evalConfig).length > 0 ? evalConfig : null,
         created_by: activeUserId,
         test_cases: testCases,
+        additional_test_cases: additionalTestCases.length > 0 ? additionalTestCases : undefined,
         datasets: datasets.length > 0 ? datasets : undefined,
       };
 
@@ -982,6 +999,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
         sample_output: "",
         hidden_input: "",
         hidden_output: "",
+        additional_test_cases: [],
       });
       await loadProblems();
     } catch (err) {
@@ -1079,7 +1097,31 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
       alert("Please provide at least a Title and Description for the custom problem.");
       return;
     }
-    setTestCustomProblems((prev) => [...prev, { ...newTestCustomProblem }]);
+    if (!newTestCustomProblem.sample_input?.trim() || !newTestCustomProblem.sample_output?.trim()) {
+      alert("Please provide both Public Sample Test Input and Public Sample Test Expected Output.");
+      return;
+    }
+    const optionalErr = validateOptionalTestCases({
+      hiddenInput: newTestCustomProblem.hidden_input,
+      hiddenOutput: newTestCustomProblem.hidden_output,
+      additionalTestCases: newTestCustomProblem.additional_test_cases,
+    });
+    if (optionalErr) {
+      alert(optionalErr);
+      return;
+    }
+    const preparedAdditional = (newTestCustomProblem.additional_test_cases || []).map((tc) => ({
+      input: tc.input || "",
+      expected_output: tc.expected_output || "",
+      is_hidden: Boolean(tc.is_hidden),
+    }));
+    setTestCustomProblems((prev) => [
+      ...prev,
+      {
+        ...newTestCustomProblem,
+        additional_test_cases: preparedAdditional.length > 0 ? preparedAdditional : undefined,
+      },
+    ]);
     setNewTestCustomProblem({
       title: "",
       difficulty: "Easy",
@@ -1093,6 +1135,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
       sample_output: "",
       hidden_input: "",
       hidden_output: "",
+      additional_test_cases: [],
     });
     setShowAddCustomQuestion(false);
   };
@@ -4296,7 +4339,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
 
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
                       <div className="form-group">
-                        <label className="form-label">Public Sample Test Input * (multi-line supported)</label>
+                        <label className="form-label">Public Sample Test Input *</label>
                         <textarea
                           className="form-input"
                           rows={3}
@@ -4309,7 +4352,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                       </div>
 
                       <div className="form-group">
-                        <label className="form-label">Public Sample Test Expected Output * (multi-line supported)</label>
+                        <label className="form-label">Public Sample Test Expected Output *</label>
                         <textarea
                           className="form-input"
                           rows={3}
@@ -4324,7 +4367,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
 
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
                       <div className="form-group">
-                        <label className="form-label">Hidden Grading Test Input (Optional, multi-line supported)</label>
+                        <label className="form-label">Hidden Grading Test Input (Optional)</label>
                         <textarea
                           className="form-input"
                           rows={3}
@@ -4336,7 +4379,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                       </div>
 
                       <div className="form-group">
-                        <label className="form-label">Hidden Grading Expected Output (Optional, multi-line supported)</label>
+                        <label className="form-label">Hidden Grading Expected Output (Optional)</label>
                         <textarea
                           className="form-input"
                           rows={3}
@@ -4348,56 +4391,10 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                       </div>
                     </div>
 
-                    {/* OPTIONAL CONSTRAINTS & EXAMPLES (COLLAPSED BY DEFAULT FOR SIMPLIFIED PROBLEM CREATION) */}
-                    <div style={{ marginBottom: 14 }}>
-                      <button
-                        type="button"
-                        className="btn btn-outline btn-sm"
-                        style={{ fontSize: 12, padding: "4px 10px" }}
-                        onClick={() => setShowOptionalProblemFields((prev) => !prev)}
-                      >
-                        {showOptionalProblemFields
-                          ? "− Hide Optional Constraints & Examples"
-                          : "+ Add Optional Constraints & Examples (Not Required)"}
-                      </button>
-
-                      {showOptionalProblemFields && (
-                        <div
-                          style={{
-                            display: "grid",
-                            gridTemplateColumns: "1fr 1fr",
-                            gap: 16,
-                            marginTop: 12,
-                            padding: 12,
-                            backgroundColor: "#f8fafc",
-                            borderRadius: 8,
-                            border: "1px solid var(--border-light)",
-                          }}
-                        >
-                          <div className="form-group" style={{ marginBottom: 0 }}>
-                            <label className="form-label">Constraints (Optional)</label>
-                            <textarea
-                              rows={2}
-                              className="form-textarea"
-                              placeholder="Optional, e.g. -10^9 <= a <= 10^9"
-                              value={newProblem.constraints}
-                              onChange={(e) => setNewProblem({ ...newProblem, constraints: e.target.value })}
-                            />
-                          </div>
-
-                          <div className="form-group" style={{ marginBottom: 0 }}>
-                            <label className="form-label">Additional Examples Note (Optional)</label>
-                            <textarea
-                              rows={2}
-                              className="form-textarea"
-                              placeholder="Optional (Sample Test Input/Output above is already shown to students)"
-                              value={newProblem.examples}
-                              onChange={(e) => setNewProblem({ ...newProblem, examples: e.target.value })}
-                            />
-                          </div>
-                        </div>
-                      )}
-                    </div>
+                    <AdditionalTestCasesEditor
+                      additionalTestCases={newProblem.additional_test_cases}
+                      onChange={(next) => setNewProblem((prev) => ({ ...prev, additional_test_cases: next }))}
+                    />
 
                     <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
                       <button type="submit" className="btn btn-primary" disabled={isSubmittingProblem}>
@@ -5641,7 +5638,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
 
                           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 14 }}>
                             <div className="form-group" style={{ marginBottom: 0 }}>
-                              <label className="form-label" style={{ fontSize: 13 }}>Sample Test Input * (multi-line supported)</label>
+                              <label className="form-label" style={{ fontSize: 13 }}>Public Sample Test Input *</label>
                               <textarea
                                 className="form-input"
                                 rows={3}
@@ -5653,7 +5650,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                             </div>
 
                             <div className="form-group" style={{ marginBottom: 0 }}>
-                              <label className="form-label" style={{ fontSize: 13 }}>Sample Test Expected Output * (multi-line supported)</label>
+                              <label className="form-label" style={{ fontSize: 13 }}>Public Sample Test Expected Output *</label>
                               <textarea
                                 className="form-input"
                                 rows={3}
@@ -5667,7 +5664,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
 
                           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 14 }}>
                             <div className="form-group" style={{ marginBottom: 0 }}>
-                              <label className="form-label" style={{ fontSize: 13 }}>Hidden Test Input (Optional, multi-line supported)</label>
+                              <label className="form-label" style={{ fontSize: 13 }}>Hidden Grading Test Input (Optional)</label>
                               <textarea
                                 className="form-input"
                                 rows={3}
@@ -5679,7 +5676,7 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                             </div>
 
                             <div className="form-group" style={{ marginBottom: 0 }}>
-                              <label className="form-label" style={{ fontSize: 13 }}>Hidden Expected Output (Optional, multi-line supported)</label>
+                              <label className="form-label" style={{ fontSize: 13 }}>Hidden Grading Expected Output (Optional)</label>
                               <textarea
                                 className="form-input"
                                 rows={3}
@@ -5691,44 +5688,13 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                             </div>
                           </div>
 
-                          <div style={{ marginBottom: 14 }}>
-                            <button
-                              type="button"
-                              className="btn btn-outline btn-sm"
-                              style={{ fontSize: 11, padding: "3px 10px", backgroundColor: "white" }}
-                              onClick={() => setShowOptionalTestProblemFields((prev) => !prev)}
-                            >
-                              {showOptionalTestProblemFields
-                                ? "− Hide Optional Constraints & Examples"
-                                : "+ Add Optional Constraints & Examples (Not Required)"}
-                            </button>
-
-                            {showOptionalTestProblemFields && (
-                              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginTop: 10 }}>
-                                <div className="form-group" style={{ marginBottom: 0 }}>
-                                  <label className="form-label" style={{ fontSize: 12 }}>Constraints (Optional)</label>
-                                  <textarea
-                                    rows={2}
-                                    className="form-textarea"
-                                    placeholder="Optional, e.g. -10^9 <= a <= 10^9"
-                                    value={newTestCustomProblem.constraints}
-                                    onChange={(e) => setNewTestCustomProblem({ ...newTestCustomProblem, constraints: e.target.value })}
-                                  />
-                                </div>
-
-                                <div className="form-group" style={{ marginBottom: 0 }}>
-                                  <label className="form-label" style={{ fontSize: 12 }}>Examples (Optional)</label>
-                                  <textarea
-                                    rows={2}
-                                    className="form-textarea"
-                                    placeholder="Optional additional example notes"
-                                    value={newTestCustomProblem.examples}
-                                    onChange={(e) => setNewTestCustomProblem({ ...newTestCustomProblem, examples: e.target.value })}
-                                  />
-                                </div>
-                              </div>
-                            )}
-                          </div>
+                          <AdditionalTestCasesEditor
+                            compact
+                            additionalTestCases={newTestCustomProblem.additional_test_cases}
+                            onChange={(next) =>
+                              setNewTestCustomProblem((prev) => ({ ...prev, additional_test_cases: next }))
+                            }
+                          />
 
                           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
                             <button
@@ -5779,6 +5745,21 @@ export default function App({ currentUser, onLogout, onSessionUpdate }) {
                                     <span className={`badge badge-${cp.difficulty.toLowerCase()}`} style={{ fontSize: 10, padding: "1px 6px" }}>
                                       {cp.difficulty}
                                     </span>
+                                    {cp.additional_test_cases?.length > 0 && (
+                                      <span
+                                        style={{
+                                          fontSize: 10.5,
+                                          padding: "1px 6px",
+                                          borderRadius: 999,
+                                          backgroundColor: "#dbeafe",
+                                          color: "#1e40af",
+                                          fontWeight: 600,
+                                        }}
+                                      >
+                                        +{cp.additional_test_cases.length} extra test case
+                                        {cp.additional_test_cases.length > 1 ? "s" : ""}
+                                      </span>
+                                    )}
                                     <span style={{ fontSize: 11, color: "var(--text-muted)" }}>{cp.topic}</span>
                                     <span style={{ fontSize: 10, backgroundColor: "#dcfce7", color: "#15803d", fontWeight: 700, padding: "1px 6px", borderRadius: 4 }}>
                                       Unique New

@@ -187,6 +187,12 @@ class TestCase(Base):
         nullable=False
     )
 
+    archived_at = Column(
+        DateTime,
+        nullable=True,
+        index=True
+    )
+
     created_at = Column(
         DateTime,
         server_default=func.now()

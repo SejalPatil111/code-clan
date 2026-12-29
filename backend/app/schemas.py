@@ -1,6 +1,10 @@
 ﻿from typing import Optional, List, Dict, Any
 from datetime import datetime
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, model_validator
+
+MAX_TOTAL_TEST_CASES = 50
+MAX_ADDITIONAL_TEST_CASES = 30
+MAX_TEST_CASE_TEXT_BYTES = 65536
 
 
 # =========================================================
@@ -92,13 +96,37 @@ class AuthResponse(BaseModel):
 # =========================================================
 
 class TestCaseBase(BaseModel):
-    input: str
-    expected_output: str
+    input: str = Field(..., max_length=MAX_TEST_CASE_TEXT_BYTES)
+    expected_output: str = Field(..., max_length=MAX_TEST_CASE_TEXT_BYTES)
     is_hidden: bool = False
 
 
 class TestCaseCreate(TestCaseBase):
     pass
+
+
+class AdditionalTestCaseInput(BaseModel):
+    input: str = Field(..., max_length=MAX_TEST_CASE_TEXT_BYTES)
+    expected_output: str = Field(..., max_length=MAX_TEST_CASE_TEXT_BYTES)
+    is_hidden: bool = False
+    visibility: Optional[str] = Field(None, pattern="^(public|hidden)$")
+
+    @model_validator(mode="after")
+    def validate_pair_and_visibility(self):
+        if self.visibility is not None:
+            self.is_hidden = self.visibility == "hidden"
+        if not self.input.strip() or not self.expected_output.strip():
+            raise ValueError(
+                "Both test input and expected output must be provided for each additional test case."
+            )
+        return self
+
+
+class TestCaseUpdateItem(BaseModel):
+    id: Optional[int] = None
+    input: str = Field(..., max_length=MAX_TEST_CASE_TEXT_BYTES)
+    expected_output: str = Field(..., max_length=MAX_TEST_CASE_TEXT_BYTES)
+    is_hidden: bool = False
 
 
 class TestCaseResponse(TestCaseBase):
@@ -175,8 +203,18 @@ class ProblemBase(BaseModel):
 
 class ProblemCreate(ProblemBase):
     created_by: Optional[int] = None  # overridden by the authenticated teacher
-    test_cases: Optional[List[TestCaseCreate]] = None
+    test_cases: Optional[List[TestCaseCreate]] = Field(None, max_length=MAX_TOTAL_TEST_CASES)
+    additional_test_cases: Optional[List[AdditionalTestCaseInput]] = Field(
+        None, max_length=MAX_ADDITIONAL_TEST_CASES
+    )
     datasets: Optional[List[DatasetCreate]] = None
+
+    @model_validator(mode="after")
+    def validate_total_test_cases(self):
+        total = len(self.test_cases or []) + len(self.additional_test_cases or [])
+        if total > MAX_TOTAL_TEST_CASES:
+            raise ValueError(f"A problem can have at most {MAX_TOTAL_TEST_CASES} test cases in total.")
+        return self
 
 
 class ProblemResponse(ProblemBase):
@@ -542,10 +580,13 @@ class NewCustomProblemInput(BaseModel):
     topic: str = Field("Assessment", max_length=100)
     constraints: Optional[str] = None
     examples: Optional[str] = None
-    sample_input: Optional[str] = None
-    sample_output: Optional[str] = None
-    hidden_input: Optional[str] = None
-    hidden_output: Optional[str] = None
+    sample_input: Optional[str] = Field(None, max_length=MAX_TEST_CASE_TEXT_BYTES)
+    sample_output: Optional[str] = Field(None, max_length=MAX_TEST_CASE_TEXT_BYTES)
+    hidden_input: Optional[str] = Field(None, max_length=MAX_TEST_CASE_TEXT_BYTES)
+    hidden_output: Optional[str] = Field(None, max_length=MAX_TEST_CASE_TEXT_BYTES)
+    additional_test_cases: Optional[List[AdditionalTestCaseInput]] = Field(
+        None, max_length=MAX_ADDITIONAL_TEST_CASES
+    )
 
 
 class CodingTestCreate(BaseModel):

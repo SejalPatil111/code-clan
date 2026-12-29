@@ -1003,13 +1003,24 @@ def _safe_json_loads(raw: Optional[str], default: Any = None) -> Any:
         return default
 
 
+def _active_test_cases(p: Optional[Problem]) -> List[TestCase]:
+    """Return active (non-archived) test cases for a problem ordered by id."""
+    if not p or not getattr(p, "test_cases", None):
+        return []
+    return sorted(
+        [tc for tc in p.test_cases if getattr(tc, "archived_at", None) is None],
+        key=lambda tc: tc.id or 0,
+    )
+
+
 def _build_public_problem_response(p: Problem) -> ProblemResponse:
     """
-    Build a ProblemResponse containing ONLY public (`is_hidden == False`) test cases
+    Build a ProblemResponse containing ONLY active public (`is_hidden == False`) test cases
     and public (`visibility == 'public'`) datasets.
     Hidden test case inputs/outputs, hidden datasets, and custom teacher evaluator scripts
     are never exposed to students.
     """
+    active_tcs = _active_test_cases(p)
     public_tcs = [
         TestCasePublic(
             id=tc.id,
@@ -1018,10 +1029,10 @@ def _build_public_problem_response(p: Problem) -> ProblemResponse:
             expected_output=tc.expected_output,
             is_hidden=False,
         )
-        for tc in p.test_cases
+        for tc in active_tcs
         if not tc.is_hidden
     ]
-    hidden_count = sum(1 for tc in p.test_cases if tc.is_hidden)
+    hidden_count = sum(1 for tc in active_tcs if tc.is_hidden)
 
     all_datasets = list(getattr(p, "datasets", []) or [])
     public_ds = [
@@ -1135,6 +1146,11 @@ def create_problem(
 
     if problem.test_cases:
         for tc in problem.test_cases:
+            if not (tc.input or "").strip() and not (tc.expected_output or "").strip():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Test cases cannot have both empty input and empty expected output.",
+                )
             new_tc = TestCase(
                 problem_id=new_problem.id,
                 input=tc.input,
@@ -1142,6 +1158,17 @@ def create_problem(
                 is_hidden=tc.is_hidden,
             )
             db.add(new_tc)
+
+    if problem.additional_test_cases:
+        for atc in problem.additional_test_cases:
+            db.add(
+                TestCase(
+                    problem_id=new_problem.id,
+                    input=atc.input,
+                    expected_output=atc.expected_output,
+                    is_hidden=bool(atc.is_hidden),
+                )
+            )
 
     if problem.datasets:
         for ds in problem.datasets:
@@ -1352,11 +1379,11 @@ def list_problem_test_cases_for_teacher(
     db: Session = Depends(get_db),
     _teacher: User = Depends(require_teacher),
 ):
-    """Teacher-only endpoint returning both public and hidden test cases for a problem."""
+    """Teacher-only endpoint returning active public and hidden test cases for a problem."""
     problem = db.query(Problem).filter(Problem.id == problem_id).first()
     if not problem:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Problem not found.")
-    return problem.test_cases
+    return _active_test_cases(problem)
 
 
 @app.post("/problems/{problem_id}/test-cases", response_model=TestCaseResponse, status_code=status.HTTP_201_CREATED, tags=["Problems"])
@@ -1396,7 +1423,7 @@ def _submission_to_response(
     u_name = s.user.name if s.user else f"User #{s.user_id}"
     max_score = get_submission_max_score(s, db, problem=s.problem)
 
-    total_count = s.total_count or (len(s.problem.test_cases) if s.problem and s.problem.test_cases else 0)
+    total_count = s.total_count or len(_active_test_cases(s.problem))
     passed_count = s.passed_count or 0
 
     public_results: Optional[List[PublicSubmissionCaseResult]] = None
@@ -1457,8 +1484,8 @@ def _submission_to_response(
                 )
 
         # If compilation failed or not yet evaluated, still report total hidden test count
-        if hidden_total == 0 and s.problem and s.problem.test_cases:
-            hidden_total = sum(1 for tc in s.problem.test_cases if tc.is_hidden)
+        if hidden_total == 0 and s.problem:
+            hidden_total = sum(1 for tc in _active_test_cases(s.problem) if tc.is_hidden)
 
         public_results = pub_list
         hidden_summary = HiddenTestsSummary(
@@ -1587,7 +1614,11 @@ def run_problem_samples(
 
     public_tcs = (
         db.query(TestCase)
-        .filter(TestCase.problem_id == problem.id, TestCase.is_hidden == False)  # noqa: E712
+        .filter(
+            TestCase.problem_id == problem.id,
+            TestCase.is_hidden == False,  # noqa: E712
+            TestCase.archived_at.is_(None),
+        )
         .order_by(TestCase.id.asc())
         .all()
     )
@@ -1828,7 +1859,7 @@ def create_submission(
                 detail="Academic practical submission requires a practical_id and no other context IDs.",
             )
 
-    total_tcs = len(problem.test_cases) if problem.test_cases else 0
+    total_tcs = len(_active_test_cases(problem))
 
     _validate_submission_context(db, sub, target_user_id, problem, current_user)
 
@@ -2185,7 +2216,7 @@ def list_grouped_submissions_by_problem(
         best_passed = max((int(a.passed_count or 0) for a in attempts), default=0)
         total_tcs = max(
             (int(a.total_count or 0) for a in attempts),
-            default=(len(latest.problem.test_cases) if latest.problem and latest.problem.test_cases else 0),
+            default=len(_active_test_cases(latest.problem)),
         )
         exec_times = [float(a.execution_time) for a in attempts if a.execution_time is not None]
         best_exec = round(min(exec_times), 2) if exec_times else None
@@ -3358,6 +3389,17 @@ def create_coding_test(
                     is_hidden=True,
                 )
                 db.add(hidden_tc)
+
+            if cp.additional_test_cases:
+                for atc in cp.additional_test_cases:
+                    db.add(
+                        TestCase(
+                            problem_id=new_custom_prob.id,
+                            input=atc.input,
+                            expected_output=atc.expected_output,
+                            is_hidden=bool(atc.is_hidden),
+                        )
+                    )
 
             ctp = CodingTestProblem(coding_test_id=new_test.id, problem_id=new_custom_prob.id, marks=10.0)
             db.add(ctp)

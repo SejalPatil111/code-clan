@@ -47,9 +47,13 @@ from app.services.courses import get_teacher_course_role
 from app.services.penalties import sync_activity_penalties, upsert_policy
 from app.schemas import (
     AcademicPracticalResponse,
+    AdditionalTestCaseInput,
     AssignmentResponse,
     CodingTestResponse,
+    MAX_ADDITIONAL_TEST_CASES,
+    MAX_TOTAL_TEST_CASES,
     ProblemResponse,
+    TestCaseUpdateItem,
 )
 
 router = APIRouter(tags=["Teacher CRUD"])
@@ -76,6 +80,10 @@ class ProblemUpdate(BaseModel):
     starter_files: Optional[Any] = None
     entry_point: Optional[str] = Field(None, max_length=120)
     max_score: Optional[float] = Field(None, gt=0, le=1000)
+    test_cases: Optional[List[TestCaseUpdateItem]] = Field(None, max_length=MAX_TOTAL_TEST_CASES)
+    additional_test_cases: Optional[List[AdditionalTestCaseInput]] = Field(
+        None, max_length=MAX_ADDITIONAL_TEST_CASES
+    )
 
 
 class AssignmentUpdate(BaseModel):
@@ -386,6 +394,103 @@ def _update_problem_impl(
 
     if "max_score" in data and data["max_score"] is not None:
         prob.max_score = float(data["max_score"])
+
+    if payload.test_cases is not None:
+        combined_count = len(payload.test_cases) + len(payload.additional_test_cases or [])
+        if combined_count > MAX_TOTAL_TEST_CASES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"A problem can have at most {MAX_TOTAL_TEST_CASES} test cases in total.",
+            )
+        if combined_count == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="A problem must have at least one test case.",
+            )
+        has_public = any(not tc.is_hidden for tc in payload.test_cases) or any(
+            not atc.is_hidden for atc in (payload.additional_test_cases or [])
+        )
+        if not has_public:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="A problem must keep at least one public sample test case.",
+            )
+
+        existing_active = {
+            tc.id: tc
+            for tc in db.query(TestCase)
+            .filter(TestCase.problem_id == prob.id, TestCase.archived_at.is_(None))
+            .all()
+        }
+        kept_ids: set[int] = set()
+        for tc_item in payload.test_cases:
+            if not (tc_item.input or "").strip() and not (tc_item.expected_output or "").strip():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Test cases cannot have both empty input and empty expected output.",
+                )
+            if tc_item.id is not None and tc_item.id in existing_active:
+                existing_tc = existing_active[tc_item.id]
+                existing_tc.input = tc_item.input
+                existing_tc.expected_output = tc_item.expected_output
+                existing_tc.is_hidden = bool(tc_item.is_hidden)
+                kept_ids.add(tc_item.id)
+            else:
+                db.add(
+                    TestCase(
+                        problem_id=prob.id,
+                        input=tc_item.input,
+                        expected_output=tc_item.expected_output,
+                        is_hidden=bool(tc_item.is_hidden),
+                    )
+                )
+
+        if payload.additional_test_cases:
+            for atc in payload.additional_test_cases:
+                db.add(
+                    TestCase(
+                        problem_id=prob.id,
+                        input=atc.input,
+                        expected_output=atc.expected_output,
+                        is_hidden=bool(atc.is_hidden),
+                    )
+                )
+
+        now_arch = datetime.utcnow()
+        for old_id, old_tc in existing_active.items():
+            if old_id in kept_ids:
+                continue
+            has_results = (
+                db.query(SubmissionResult.id)
+                .filter(SubmissionResult.test_case_id == old_id)
+                .first()
+                is not None
+            )
+            if has_results:
+                old_tc.archived_at = now_arch
+            else:
+                db.delete(old_tc)
+    elif payload.additional_test_cases:
+        current_active_cnt = (
+            db.query(func.count(TestCase.id))
+            .filter(TestCase.problem_id == prob.id, TestCase.archived_at.is_(None))
+            .scalar()
+            or 0
+        )
+        if int(current_active_cnt) + len(payload.additional_test_cases) > MAX_TOTAL_TEST_CASES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"A problem can have at most {MAX_TOTAL_TEST_CASES} test cases in total.",
+            )
+        for atc in payload.additional_test_cases:
+            db.add(
+                TestCase(
+                    problem_id=prob.id,
+                    input=atc.input,
+                    expected_output=atc.expected_output,
+                    is_hidden=bool(atc.is_hidden),
+                )
+            )
 
     db.commit()
     db.refresh(prob)

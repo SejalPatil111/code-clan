@@ -745,7 +745,7 @@ def evaluate_submission_by_id(
         problem: Optional[Problem] = db.query(Problem).filter(Problem.id == sub.problem_id).first()
         test_cases: List[TestCase] = (
             db.query(TestCase)
-            .filter(TestCase.problem_id == sub.problem_id)
+            .filter(TestCase.problem_id == sub.problem_id, TestCase.archived_at.is_(None))
             .order_by(TestCase.id.asc())
             .all()
         )

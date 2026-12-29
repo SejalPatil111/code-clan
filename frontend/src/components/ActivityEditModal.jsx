@@ -2,11 +2,14 @@ import { useEffect, useState } from "react";
 import { AlertTriangle, X, Save } from "lucide-react";
 import {
   fetchContentImpact,
+  fetchProblemTestCases,
   updateAssignment,
   updateCodingTest,
   updatePractical,
   updateProblem,
 } from "../api";
+import AdditionalTestCasesEditor from "./AdditionalTestCasesEditor";
+import { validateOptionalTestCases } from "./testCaseHelpers";
 import PenaltySettingsPanel from "./PenaltySettingsPanel";
 import { defaultPenaltyForm, normalizePenaltyForApi } from "./penaltyHelpers";
 
@@ -25,6 +28,8 @@ export default function ActivityEditModal({ kind, item, allProblems = [], allStu
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const [impact, setImpact] = useState(null);
+  const [loadingTestCases, setLoadingTestCases] = useState(kind === "problem");
+  const [testCasesLoaded, setTestCasesLoaded] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -61,6 +66,13 @@ export default function ActivityEditModal({ kind, item, allProblems = [], allStu
         constraints: item.constraints || "",
         examples: item.examples || "",
         max_score: item.max_score ?? 10,
+        sample_id: null,
+        sample_input: "",
+        sample_output: "",
+        hidden_id: null,
+        hidden_input: "",
+        hidden_output: "",
+        additional_test_cases: [],
       };
     }
     if (kind === "assignment") {
@@ -99,6 +111,55 @@ export default function ActivityEditModal({ kind, item, allProblems = [], allStu
     };
   });
 
+  useEffect(() => {
+    if (kind !== "problem") return;
+    let active = true;
+    fetchProblemTestCases(item.id)
+      .then((rows) => {
+        if (!active) return;
+        const list = Array.isArray(rows) ? rows : [];
+        let primaryPublic = null;
+        let primaryHidden = null;
+        const additional = [];
+
+        for (const tc of list) {
+          if (!tc.is_hidden && !primaryPublic) {
+            primaryPublic = tc;
+          } else if (tc.is_hidden && !primaryHidden) {
+            primaryHidden = tc;
+          } else {
+            additional.push({
+              id: tc.id,
+              input: tc.input ?? "",
+              expected_output: tc.expected_output ?? "",
+              is_hidden: Boolean(tc.is_hidden),
+            });
+          }
+        }
+
+        setForm((prev) => ({
+          ...prev,
+          sample_id: primaryPublic?.id ?? null,
+          sample_input: primaryPublic?.input ?? "",
+          sample_output: primaryPublic?.expected_output ?? "",
+          hidden_id: primaryHidden?.id ?? null,
+          hidden_input: primaryHidden?.input ?? "",
+          hidden_output: primaryHidden?.expected_output ?? "",
+          additional_test_cases: additional,
+        }));
+        setTestCasesLoaded(true);
+      })
+      .catch(() => {
+        if (active) setTestCasesLoaded(false);
+      })
+      .finally(() => {
+        if (active) setLoadingTestCases(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [kind, item.id]);
+
   const toggleId = (field, id) => {
     setForm((prev) => {
       const list = prev[field] || [];
@@ -115,7 +176,7 @@ export default function ActivityEditModal({ kind, item, allProblems = [], allStu
     setError(null);
     try {
       if (kind === "problem") {
-        await updateProblem(item.id, {
+        const updatePayload = {
           title: form.title,
           description: form.description,
           input_format: form.input_format || null,
@@ -125,7 +186,48 @@ export default function ActivityEditModal({ kind, item, allProblems = [], allStu
           constraints: form.constraints || null,
           examples: form.examples || null,
           max_score: Number(form.max_score) || 10,
-        });
+        };
+
+        if (testCasesLoaded) {
+          const optionalErr = validateOptionalTestCases({
+            hiddenInput: form.hidden_input,
+            hiddenOutput: form.hidden_output,
+            additionalTestCases: form.additional_test_cases,
+          });
+          if (optionalErr) {
+            setError(optionalErr);
+            setSaving(false);
+            return;
+          }
+
+          const tcList = [
+            {
+              id: form.sample_id ?? undefined,
+              input: form.sample_input ?? "",
+              expected_output: form.sample_output ?? "",
+              is_hidden: false,
+            },
+          ];
+          if (form.hidden_input?.trim() || form.hidden_output?.trim()) {
+            tcList.push({
+              id: form.hidden_id ?? undefined,
+              input: form.hidden_input ?? "",
+              expected_output: form.hidden_output ?? "",
+              is_hidden: true,
+            });
+          }
+          for (const extra of form.additional_test_cases || []) {
+            tcList.push({
+              id: extra.id ?? undefined,
+              input: extra.input ?? "",
+              expected_output: extra.expected_output ?? "",
+              is_hidden: Boolean(extra.is_hidden),
+            });
+          }
+          updatePayload.test_cases = tcList;
+        }
+
+        await updateProblem(item.id, updatePayload);
       } else if (kind === "assignment") {
         await updateAssignment(item.id, {
           title: form.title,
@@ -283,6 +385,67 @@ export default function ActivityEditModal({ kind, item, allProblems = [], allStu
                 <label className="form-label">Examples</label>
                 <textarea className="form-input" rows={2} value={form.examples} onChange={(e) => setForm({ ...form, examples: e.target.value })} />
               </div>
+
+              {loadingTestCases ? (
+                <div style={{ fontSize: 12.5, color: "var(--text-muted)", padding: "8px 0" }}>
+                  Loading test cases...
+                </div>
+              ) : testCasesLoaded ? (
+                <div style={{ borderTop: "1px solid var(--border-light)", paddingTop: 12, marginTop: 4 }}>
+                  <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 10 }}>Test Cases</div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 10 }}>
+                    <div>
+                      <label className="form-label">Public Sample Test Input *</label>
+                      <textarea
+                        className="form-input"
+                        rows={3}
+                        style={{ fontFamily: "monospace", resize: "vertical" }}
+                        required
+                        value={form.sample_input}
+                        onChange={(e) => setForm({ ...form, sample_input: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <label className="form-label">Public Sample Test Expected Output *</label>
+                      <textarea
+                        className="form-input"
+                        rows={3}
+                        style={{ fontFamily: "monospace", resize: "vertical" }}
+                        required
+                        value={form.sample_output}
+                        onChange={(e) => setForm({ ...form, sample_output: e.target.value })}
+                      />
+                    </div>
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 }}>
+                    <div>
+                      <label className="form-label">Hidden Grading Test Input (Optional)</label>
+                      <textarea
+                        className="form-input"
+                        rows={3}
+                        style={{ fontFamily: "monospace", resize: "vertical" }}
+                        value={form.hidden_input}
+                        onChange={(e) => setForm({ ...form, hidden_input: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <label className="form-label">Hidden Grading Expected Output (Optional)</label>
+                      <textarea
+                        className="form-input"
+                        rows={3}
+                        style={{ fontFamily: "monospace", resize: "vertical" }}
+                        value={form.hidden_output}
+                        onChange={(e) => setForm({ ...form, hidden_output: e.target.value })}
+                      />
+                    </div>
+                  </div>
+                  <AdditionalTestCasesEditor
+                    compact
+                    additionalTestCases={form.additional_test_cases}
+                    onChange={(next) => setForm((prev) => ({ ...prev, additional_test_cases: next }))}
+                  />
+                </div>
+              ) : null}
             </>
           )}
 
